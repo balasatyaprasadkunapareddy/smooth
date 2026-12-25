@@ -158,7 +158,16 @@ pub fn start(post: Post<Option<Track>>) -> Sender<Cmd> {
         let mut picked: Option<String> = None;
         let mut song = (String::new(), String::new(), None);
         let mut last: Option<Track> = None;
+        let mut last_dur = 0.0f64;
+        let mut last_pos = 0.0f64;
         let mut cmd = Cmd::Sessions;
+        let nudge = |tx: &Sender<Cmd>, ms: u64| {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                let _ = tx.send(Cmd::Song);
+            });
+        };
         loop {
             let all: Vec<Session> = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
             let name = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
@@ -178,12 +187,32 @@ pub fn start(post: Post<Option<Track>>) -> Sender<Cmd> {
                 let s = &w.session;
                 let _ = match cmd {
                     Cmd::Toggle => s.TryTogglePlayPauseAsync().map(|_| ()),
-                    Cmd::Next => s.TrySkipNextAsync().map(|_| ()),
-                    Cmd::Prev => s.TrySkipPreviousAsync().map(|_| ()),
+                    Cmd::Next => {
+                        nudge(&own, 220);
+                        nudge(&own, 650);
+                        s.TrySkipNextAsync().map(|_| ())
+                    }
+                    Cmd::Prev => {
+                        nudge(&own, 220);
+                        nudge(&own, 650);
+                        s.TrySkipPreviousAsync().map(|_| ())
+                    }
                     Cmd::Seek(t) => s.TryChangePlaybackPositionAsync((t * TICKS) as i64).map(|_| ()),
                     _ => Ok(()),
                 };
-                if cmd == Cmd::Song {
+                // Detect track boundary even if Spotify delays `MediaPropertiesChanged`:
+                // duration changed, position jumped backwards, or title is empty.
+                let mut need_song = cmd == Cmd::Song || song.0.is_empty();
+                if !need_song {
+                    if let Ok(t) = s.GetTimelineProperties() {
+                        let dur = (t.EndTime().map_or(0, |x| x.Duration) - t.StartTime().map_or(0, |x| x.Duration)) as f64 / TICKS;
+                        let pos = t.Position().map_or(0, |x| x.Duration) as f64 / TICKS;
+                        if (dur - last_dur).abs() > 0.5 || (pos + 2.5 < last_pos && cmd != Cmd::Seek(pos)) {
+                            need_song = true;
+                        }
+                    }
+                }
+                if need_song {
                     if let Ok(p) = s.TryGetMediaPropertiesAsync().and_then(|a| a.join()) {
                         let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
                         let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
@@ -199,15 +228,31 @@ pub fn start(post: Post<Option<Track>>) -> Sender<Cmd> {
                 song = Default::default();
             }
             let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
+            if let Some(t) = &now {
+                last_dur = t.duration;
+                last_pos = t.now();
+            } else {
+                (last_dur, last_pos) = (0.0, 0.0);
+            }
             if now != last {
                 last = now.clone();
-                post(now);
+                post(now.clone());
             }
-            cmd = match rx.recv() {
-                Ok(c) => c,
-                Err(_) => break,
+            // While playing near the end of a track, wake up quickly so track switches feel instant!
+            let near_end = now.as_ref().is_some_and(|t| t.playing && t.duration > 2.0 && (t.duration - t.now()) <= 4.0);
+            cmd = if near_end {
+                match rx.recv_timeout(std::time::Duration::from_millis(450)) {
+                    Ok(c) => c,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Cmd::Song,
+                    Err(_) => break,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(c) => c,
+                    Err(_) => break,
+                }
             };
-            // Players announce every change several times over.
+            // Coalesce bursty Changed events, but never swallow Song/Next/Prev/Sessions.
             while cmd == Cmd::Changed {
                 match rx.try_recv() {
                     Ok(c) => cmd = c,

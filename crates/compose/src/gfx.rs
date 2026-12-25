@@ -174,6 +174,38 @@ impl Layer {
             Ok(())
         }
     }
+    /// Update surface pixels without touching `self.visual.Size` (preserves compositor expression animations).
+    pub fn paint_raw(&self, w: u32, h: u32, bgra: &[u8]) -> Result<()> {
+        let px = (w.max(1) as i32, h.max(1) as i32);
+        unsafe {
+            let mut slot = self.surface.borrow_mut();
+            if slot.is_none() {
+                let s = self.gfx.surfaces.CreateDrawingSurface(Size { Width: px.0 as f32, Height: px.1 as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+                self.brush.SetSurface(&s)?;
+                self.brush.SetStretch(CompositionStretch::Fill)?;
+                self.brush.SetHorizontalAlignmentRatio(0.0)?;
+                self.brush.SetVerticalAlignmentRatio(0.0)?;
+                self.visual.SetBrush(&self.brush)?;
+                *slot = Some(s);
+                self.size.set(px);
+            }
+            let interop: ICompositionDrawingSurfaceInterop = slot.as_ref().unwrap().cast()?;
+            if self.size.get() != px {
+                interop.Resize(windows::Win32::Foundation::SIZE { cx: px.0, cy: px.1 })?;
+                self.size.set(px);
+            }
+            let mut at = POINT::default();
+            let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
+            dc.SetDpi(96.0, 96.0);
+            let base = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: at.x as f32, M32: at.y as f32 };
+            dc.SetTransform(&base);
+            dc.Clear(None);
+            Painter::new(&dc, &self.gfx, base, 1.0, (w as f32, h as f32)).raw(w, h, bgra);
+            interop.EndDraw()?;
+            self.painted.set(self.gfx.generation());
+            Ok(())
+        }
+    }
     /// Pixels that scale with the visual, for things that get magnified.
     pub fn stretch(&self) -> Result<()> {
         self.brush.SetStretch(CompositionStretch::Fill)

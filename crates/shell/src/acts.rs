@@ -266,6 +266,20 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
             }
+            Act::Airplane(on) => {
+                self.st.net.airplane = on;
+                self.st.net.wifi = self.st.net.wifi.map(|_| !on);
+                self.st.net.bluetooth = self.st.net.bluetooth.map(|_| !on);
+                let _ = self.to.net.send(net::Cmd::Airplane(on));
+                self.dirty |= topic::NET;
+            }
+            Act::ToggleTile(id) => self.set(|c| {
+                if let Some(pos) = c.home.quick_tiles.iter().position(|t| t == &id) {
+                    c.home.quick_tiles.remove(pos);
+                } else {
+                    c.home.quick_tiles.push(id);
+                }
+            }),
             Act::Connect(ssid, ask) => {
                 if ask {
                     self.st.drafts.insert(Field::WifiPassword, TextBox::default());

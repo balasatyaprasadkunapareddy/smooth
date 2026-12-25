@@ -18,6 +18,8 @@ pub enum Button {
     Left,
     Right,
     Middle,
+    Back,
+    Forward,
 }
 
 /// What happened, in the order it happened. The first number is the window, points are its pixels.
@@ -134,9 +136,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => push(Ev::Press(me, Button::Left, x, y)),
             WM_RBUTTONDOWN => push(Ev::Press(me, Button::Right, x, y)),
             WM_MBUTTONDOWN => push(Ev::Press(me, Button::Middle, x, y)),
+            // WM_XBUTTONDOWN / WM_XBUTTONUP for media back/forward gestures.
+            0x020B => {
+                let b = if (w.0 >> 16) & 0xffff == 1 { Button::Back } else { Button::Forward };
+                push(Ev::Press(me, b, x, y));
+                return LRESULT(1);
+            }
             WM_LBUTTONUP => push(Ev::Release(me, Button::Left, x, y)),
             WM_RBUTTONUP => push(Ev::Release(me, Button::Right, x, y)),
             WM_MBUTTONUP => push(Ev::Release(me, Button::Middle, x, y)),
+            0x020C => {
+                let b = if (w.0 >> 16) & 0xffff == 1 { Button::Back } else { Button::Forward };
+                push(Ev::Release(me, b, x, y));
+                return LRESULT(1);
+            }
             WM_CAPTURECHANGED => push(Ev::Lost),
             WM_MOUSEWHEEL => {
                 let mut p = POINT { x, y };

@@ -155,7 +155,7 @@ impl App {
             }
             Grab::Slide(s, r, thick) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
-                self.slide(&s, r, thick, x);
+                self.slide(&s, r, thick, x, y);
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
@@ -217,6 +217,10 @@ impl App {
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
+        // Live cursor specular glow glides across the hovered glass surface.
+        if let Some((_, slot, _)) = hit {
+            self.screens[n].shine(&self.st, slot, at, self.motion);
+        }
         if hit == self.hover {
             if let (true, Some((x, _))) = (over_apps, at) {
                 self.screens[n].lens_to(x);
@@ -224,10 +228,11 @@ impl App {
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
-        // Another surface than before: that one loses its highlight.
+        // Another surface than before: that one loses its highlight and specular light.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {
                 let _ = self.screens[k].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
+                self.screens[k].shine(&self.st, slot, None, self.motion);
                 if let Slot::Bar(i) = slot {
                     self.screens[k].lift(&self.st, i, false, self.motion);
                 }
@@ -359,8 +364,8 @@ impl App {
         win::capture(Some(h));
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
-                let thick = spot.r.h > 26.0;
-                self.slide(s, r, thick, x);
+                let thick = spot.r.h > 26.0 && spot.r.w > spot.r.h;
+                self.slide(s, r, thick, x, y);
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
@@ -442,8 +447,18 @@ impl App {
                     Button::Middle => match spot.act {
                         Act::App(id) => self.act(Act::NewWindow(id), at),
                         Act::Window(w) => self.act(Act::CloseWindow(w), at),
+                        _ if slot == Slot::Bar(Island::Pill) && self.st.pill() == Pill::Media => {
+                            self.act(Act::Media(smooth_platform::media::Cmd::Toggle), at);
+                        }
                         _ => {}
                     },
+                    Button::Back if slot == Slot::Bar(Island::Pill) && self.st.pill() == Pill::Media => {
+                        self.act(Act::Media(smooth_platform::media::Cmd::Prev), at);
+                    }
+                    Button::Forward if slot == Slot::Bar(Island::Pill) && self.st.pill() == Pill::Media => {
+                        self.act(Act::Media(smooth_platform::media::Cmd::Next), at);
+                    }
+                    Button::Back | Button::Forward => {}
                 }
             }
             Grab::Press { slot, place, .. } => {
@@ -492,8 +507,15 @@ impl App {
         }
     }
 
-    fn slide(&mut self, s: &Slide, r: Rect, thick: bool, x: f32) {
-        let v = if thick { (x - r.x - r.h / 2.0) / (r.w - r.h) } else { (x - r.x) / r.w };
+    fn slide(&mut self, s: &Slide, r: Rect, thick: bool, x: f32, y: f32) {
+        let v = if r.h > r.w {
+            // Vertical capsule slider: 100% at top, 0% at bottom.
+            1.0 - (y - r.y) / r.h.max(1.0)
+        } else if thick {
+            (x - r.x - r.h / 2.0) / (r.w - r.h)
+        } else {
+            (x - r.x) / r.w
+        };
         self.slide_to(s, v.clamp(0.0, 1.0));
     }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
@@ -584,6 +606,25 @@ impl App {
         let (x, y) = self.screens[n].point(x, y);
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
+        let on_media_pill = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill))) && self.st.pill() == Pill::Media;
+        if on_media_pill && win::held(VK_CONTROL) {
+            // Ctrl + Scroll on Media Pill: skip to Previous / Next track.
+            let cmd = if delta > 0 { smooth_platform::media::Cmd::Prev } else { smooth_platform::media::Cmd::Next };
+            let _ = self.to.media.send(cmd);
+            return;
+        }
+        if on_media_pill && win::held(VK_SHIFT) {
+            // Shift + Scroll on Media Pill: seek ±5 seconds.
+            if let Some(t) = &mut self.st.track {
+                if t.can_seek && t.duration > 0.0 {
+                    let next = (t.now() + if delta > 0 { 5.0 } else { -5.0 }).clamp(0.0, t.duration);
+                    (t.position, t.at) = (next, Instant::now());
+                    let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(next));
+                    self.dirty |= topic::MEDIA;
+                }
+            }
+            return;
+        }
         if bar {
             // Fine wheels send many small steps.
             self.turned += delta;

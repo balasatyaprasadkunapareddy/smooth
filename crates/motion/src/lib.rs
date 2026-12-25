@@ -160,31 +160,31 @@ impl Motion {
             Duration::from_secs_f32(ms / 1000.0 / self.k())
         }
     }
-    /// The pill growing into a panel, an island opening.
+    /// The pill growing into a panel, an island opening. Crisp, effortless native compositor feel.
     pub fn panel(&self) -> Option<Spring> {
-        self.spring(15.0, 0.78)
+        self.spring(16.0, 0.86)
     }
     /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
     pub fn retreat(&self) -> Option<Spring> {
-        self.spring(19.0, 1.0)
+        self.spring(20.0, 1.0)
     }
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
-        self.spring(22.0, 0.82)
+        self.spring(24.0, 0.88)
     }
     pub fn content_in(&self) -> Duration {
-        self.time(150.0)
+        self.time(160.0)
     }
     pub fn content_out(&self) -> Duration {
-        self.time(80.0)
+        self.time(90.0)
     }
     pub fn popover(&self) -> Duration {
-        self.time(140.0)
+        self.time(150.0)
     }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
-        self.spring(23.0 + 4.0 * near, 0.78 - 0.24 * near)
+        self.spring(22.0 + 4.0 * near, 0.82 - 0.18 * near)
     }
     /// Going back over it.
     pub fn sink(&self) -> Option<Spring> {
@@ -192,11 +192,11 @@ impl Motion {
     }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {
-        self.time((far / 8.0).clamp(0.0, 120.0))
+        self.time((far / 8.5).clamp(0.0, 100.0))
     }
     /// Something small that was let go, or has just appeared.
     pub fn bounce(&self) -> Option<Spring> {
-        self.spring(25.0, 0.42)
+        self.spring(26.0, 0.52)
     }
     /// What hangs on the pointer swings back.
     pub fn swing(&self) -> Option<Spring> {

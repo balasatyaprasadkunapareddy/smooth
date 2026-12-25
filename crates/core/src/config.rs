@@ -184,6 +184,8 @@ pub struct Home {
     pub notifications: bool,
     pub calendar: bool,
     pub focus_minutes: i64,
+    /// Enabled tile IDs shown in Control Center (Quick Settings), editable live.
+    pub quick_tiles: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -270,7 +272,7 @@ impl Default for Look {
         Self {
             theme: Theme::Auto,
             glass: Glass::Live,
-            tint: 0.62,
+            tint: 0.44,
             accent: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
@@ -300,7 +302,25 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self {
+            media: true,
+            timer: true,
+            stash: true,
+            todo: true,
+            notifications: true,
+            calendar: true,
+            focus_minutes: 25,
+            quick_tiles: vec![
+                "airplane".into(),
+                "quiet".into(),
+                "focus".into(),
+                "theme".into(),
+                "screenshot".into(),
+                "picker".into(),
+                "night".into(),
+                "cast".into(),
+            ],
+        }
     }
 }
 impl Default for WeatherCfg {
@@ -421,7 +441,7 @@ mod tests {
     #[test]
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"solid\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
-        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.62, "Ola", Size::Normal));
+        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.44, "Ola", Size::Normal));
         for must in [Island::Pill, Island::Apps, Island::Status] {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }

@@ -47,7 +47,7 @@ pub struct Cargo {
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
+        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update | What::Quick(Quick::Media) => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -178,7 +178,7 @@ impl Overlay {
         target.SetRoot(&root)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let glow = st.pal.accent;
-        let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
+        let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.32))?;
         root.Children()?.InsertAtTop(&touch.visual)?;
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
@@ -316,6 +316,17 @@ impl Overlay {
                         _ => motion.panel(),
                     };
                     s.update(&cx, &what, *r, dirty, spring)?;
+                    if *i == Island::Pill {
+                        // Subtle, tasteful album-art ambient tint on the Media Pill.
+                        let amb = if matches!(what, What::Island(Island::Pill)) && st.pill() == Pill::Media {
+                            let mc = views::bar::music_color(st);
+                            let a = if st.pal.dark { 0.13 } else { 0.10 };
+                            Some(mc.alpha(if st.track.as_ref().is_some_and(|t| t.playing) { a } else { a * 0.45 }))
+                        } else {
+                            None
+                        };
+                        let _ = s.glass.set_ambient(amb, motion.content_in());
+                    }
                     if opens || held {
                         s.glass.lift(0.0, motion.feedback())?;
                         // Panels lie above the other islands.
@@ -672,11 +683,15 @@ impl Overlay {
         }
         let _ = self.touch.at(x * self.scale, if st.cfg.bar.edge == Edge::Bottom { self.m.h as f32 } else { 0.0 }, time);
     }
-    /// An island rises to meet the pointer.
+    /// Subtle hover lift running strictly in the compositor.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
-        let dy = if st.cfg.bar.edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
+        let dy = if st.cfg.bar.edge == Edge::Bottom { -2.5 } else { 2.5 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
+    }
+    /// Guide the quiet cursor highlight across a glass surface (overlay coords).
+    pub fn shine(&mut self, st: &State, slot: Slot, at: Option<(f32, f32)>, motion: Motion) {
+        let _ = self.with(st, motion, slot, |cx, s| s.shine_at(cx, at));
     }
     /// Would something of this size show here, with the pointer there on the desktop?
     pub fn touches(&self, (w, h): (f32, f32), at: (i32, i32)) -> bool {

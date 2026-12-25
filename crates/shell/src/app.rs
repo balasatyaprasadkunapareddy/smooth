@@ -457,13 +457,15 @@ impl App {
             self.cancel(Tick::Stats);
         }
         // The second hand: a running timer, or a song that is being looked at.
-        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
+        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home || p.what == What::Quick(Quick::Media));
+        let quick = self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Quick(Quick::Main)));
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
+        let pill_media = self.visible && !self.game && playing && self.st.pill() == Pill::Media;
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if home && playing {
+        } else if (home && playing) || pill_media || quick {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -500,7 +502,11 @@ impl App {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
-                self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+                if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Quick(Quick::Main))) && !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
+                    let _ = self.to.light.send(power::Cmd::Refresh);
+                }
+                let media_tick = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home || p.what == What::Quick(Quick::Media)) || (self.st.pill() == Pill::Media && self.st.track.as_ref().is_some_and(|t| t.playing));
+                self.dirty |= topic::TIMER | if media_tick { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -1204,8 +1210,35 @@ impl App {
         if tasks != st.tasks || list != st.wins {
             self.dirty |= topic::APPS;
         }
+        // App open & close icon animations: detect gained/lost windows per app.
+        let mut gained: Vec<String> = vec![];
+        let mut closed: Vec<String> = vec![];
+        if !st.tasks.is_empty() {
+            for t in &tasks {
+                let before = st.tasks.iter().find(|o| o.id == t.id).map_or(0, |o| o.windows.len());
+                if t.windows.len() > before {
+                    gained.push(t.id.clone());
+                } else if t.windows.len() < before {
+                    closed.push(t.id.clone());
+                }
+            }
+            for old in &st.tasks {
+                if !old.windows.is_empty() && !tasks.iter().any(|t| t.id == old.id && !t.windows.is_empty()) && !closed.contains(&old.id) {
+                    closed.push(old.id.clone());
+                }
+            }
+        }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        for id in closed {
+            self.poke(&id, Poke::Dip);
+        }
+        for id in gained {
+            // Skip hopping if our own launch animation is already bouncing it.
+            if !self.starting.iter().any(|s| s.0 == id) {
+                self.poke(&id, Poke::Hop(crate::surface::STEP));
+            }
+        }
         self.activated();
         if let Some(p) = &self.passing {
             if let Some(h) = self.st.wins.iter().find(|w| !w.minimized && !p.known.contains(&w.hwnd)).map(|w| w.hwnd) {
@@ -1450,6 +1483,9 @@ impl App {
                     }
                     Quick::Main => {
                         let _ = self.to.net.send(net::Cmd::Refresh);
+                    }
+                    Quick::Media => {
+                        let _ = self.to.audio.send(audio::Cmd::Refresh);
                     }
                     _ => {}
                 }

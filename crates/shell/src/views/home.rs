@@ -1,5 +1,5 @@
 //! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{greeting, music_color};
+use super::bar::{greeting, is_spotify, music_color, SPOTIFY_GREEN};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
@@ -38,11 +38,13 @@ fn agenda_height(st: &State) -> f32 {
     }
 }
 
+const MEDIA_H: f32 = 142.0;
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
     if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
+        y += MEDIA_H + 12.0;
     }
     if h.timer {
         y += 52.0 + 10.0;
@@ -79,8 +81,8 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if h.media && st.track.is_some() {
-        media(ui, a.cut_top(116.0));
-        a.cut_top(10.0);
+        media(ui, a.cut_top(MEDIA_H));
+        a.cut_top(12.0);
     }
     if h.timer {
         timer(ui, a.cut_top(52.0));
@@ -132,55 +134,129 @@ fn media(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
-    ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
-    let mut a = r.inset(12.0, 12.0);
-    let cover = a.cut_left(92.0);
+    let spotify = is_spotify(&t.app);
+    // Refined, understated album-tinted card backdrop.
+    let (a0, a1, a2): (f32, f32, f32) = if c.dark { (0.22, 0.10, 0.06) } else { (0.20, 0.09, 0.05) };
+    ui.p.fill_gradient(r, 22.0, &[(0.0, tint.alpha(a0)), (0.55, tint.alpha(a1)), (1.0, c.card.alpha(a2.max(c.card.a)))], true);
+    ui.p.fill_gradient(
+        r,
+        22.0,
+        &[
+            (0.0, smooth_core::color::Color::WHITE.alpha(if c.dark { 0.055 } else { 0.28 })),
+            (0.42, smooth_core::color::Color::WHITE.alpha(0.0)),
+        ],
+        false,
+    );
+    ui.p.stroke(r, 22.0, 1.0, tint.mix(smooth_core::color::Color::WHITE, 0.5).alpha(if c.dark { 0.18 } else { 0.36 }));
+
+    let mut a = r.inset(14.0, 14.0);
+    let cover = a.cut_left(108.0).center(106.0, 106.0);
+    ui.p.fill(cover.inset(-1.5, -1.5), 17.5, tint.alpha(if c.dark { 0.14 } else { 0.10 }));
     match &st.cover {
-        Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
+        Some(k) => {
+            ui.p.image(&k.1, cover, 16.0, 1.0);
+            ui.p.stroke(cover, 16.0, 1.0, smooth_core::color::Color::WHITE.alpha(if c.dark { 0.18 } else { 0.45 }));
+        }
         None => {
-            ui.p.fill(cover, 13.0, c.track);
-            ui.picture(&IconRef::App(t.app.clone()), cover.center(44.0, 44.0));
+            ui.p.fill(cover, 16.0, c.track);
+            ui.p.stroke(cover, 16.0, 1.0, c.card_rim());
+            ui.picture(&IconRef::App(t.app.clone()), cover.center(48.0, 48.0));
         }
     }
     a.cut_left(14.0);
-    let mut top = a.cut_top(40.0);
+    let mut top = a.cut_top(44.0);
     if t.sources > 1 {
         let b = top.cut_right(30.0);
         ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
+        top.cut_right(4.0);
     }
-    ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);
-    ui.text(if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist }, rect(top.x, top.y + 20.0, top.w, 18.0), 12.5, 400, c.dim);
-    let mut keys = a.cut_bottom(32.0);
+    // Signature iOS-style floating glass source badge ("Spotify" with emerald live dot).
+    let src_name = if spotify { "Spotify" } else { "" };
+    if !src_name.is_empty() {
+        let bw = ui.p.measure(src_name, 10.5, 600) + 22.0;
+        let badge = top.cut_right(bw).inset(0.0, 1.0);
+        let badge = rect(badge.x, badge.y, badge.w, 21.0);
+        ui.p.fill(badge, 10.5, if c.dark { smooth_core::color::Color::WHITE.alpha(0.11) } else { smooth_core::color::Color::WHITE.alpha(0.68) });
+        ui.p.stroke(badge, 10.5, 1.0, c.card_rim());
+        ui.p.circle(badge.x + 8.5, badge.cy(), 3.2, if t.playing { SPOTIFY_GREEN } else { c.faint });
+        ui.text(src_name, rect(badge.x + 15.0, badge.y, badge.w - 18.0, badge.h), 10.5, 600, c.dim);
+        top.cut_right(6.0);
+    }
+    let title_full = ui.p.measure(&t.title, 15.5, 600);
+    let title_r = rect(top.x, top.y, top.w, 22.0);
+    let t_style = Ui::style(15.5, 600, c.text, smooth_compose::Align::Left);
+    if title_full > title_r.w && st.cfg.look.marquee && st.look.animations {
+        ui.out.marquee = Some((title_r, t.title.clone(), t_style));
+    } else {
+        ui.p.text(&t.title, title_r, t_style);
+    }
+    ui.text(if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist }, rect(top.x, top.y + 22.0, top.w, 18.0), 12.5, 400, c.dim);
+
+    a.cut_top(4.0);
+    // Liquid Glass playback scrubber with glossy white-rimmed thumb knob.
     let now = t.now();
     if t.duration > 0.0 {
-        let line = rect(a.x, a.y + 3.0, a.w, 14.0);
-        let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
-        let v = (now / t.duration) as f32;
-        ui.p.fill(bar, 2.0, c.track);
-        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, tint);
+        let line = a.cut_top(18.0);
+        let bar = rect(line.x, line.cy() - 3.0, line.w, 6.0);
+        let v = (now / t.duration).clamp(0.0, 1.0) as f32;
+        ui.p.fill(bar, 3.0, if c.dark { smooth_core::color::Color::WHITE.alpha(0.16) } else { smooth_core::color::Color::BLACK.alpha(0.11) });
+        ui.p.fill_gradient(
+            rect(bar.x, bar.y, (bar.w * v).max(6.0), bar.h),
+            3.0,
+            &[(0.0, tint), (1.0, tint.mix(smooth_core::color::Color::WHITE, 0.35))],
+            true,
+        );
         if t.can_seek {
-            ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, tint.mix(c.text, 0.3));
+            let kx = bar.x + bar.w * v;
+            ui.p.circle(kx, bar.cy(), 5.2, smooth_core::color::Color::WHITE);
+            ui.p.stroke(rect(kx - 5.2, bar.cy() - 5.2, 10.4, 10.4), 5.2, 0.8, smooth_core::color::Color::BLACK.alpha(0.14));
             let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));
             s.role = Role::Slider;
             s.glow = None;
             s.value = v;
         }
-        let w = 56.0;
-        ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
-        ui.right(&countdown(t.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
+        a.cut_top(2.0);
+        let mut times = a.cut_top(14.0);
+        let w = 52.0;
+        ui.text(&countdown(now as i64), times.cut_left(w), 10.8, 500, c.dim);
+        ui.right(&countdown(t.duration as i64), times.cut_right(w), 10.8, 500, c.dim);
     }
-    let m = keys.center(128.0, 32.0);
+
+    let keys = a.cut_bottom(38.0);
+    let m = keys.center(148.0, 38.0);
     use smooth_platform::media::Cmd;
-    let [p, k, n] = [0.0, 48.0, 96.0].map(|x| rect(m.x + x, m.y, 32.0, 32.0));
+    let [p, k, n] = [0.0, 55.0, 110.0].map(|x| rect(m.x + x, m.y, 38.0, 38.0));
+    let glass_btn = |ui: &mut Ui, btn: Rect, active: bool| {
+        let fill = if active {
+            if c.dark { smooth_core::color::Color::WHITE.alpha(0.24) } else { smooth_core::color::Color::WHITE.alpha(0.95) }
+        } else {
+            if c.dark { smooth_core::color::Color::WHITE.alpha(0.10) } else { smooth_core::color::Color::WHITE.alpha(0.62) }
+        };
+        let rim = if active {
+            if c.dark { c.specular() } else { smooth_core::color::Color::BLACK.alpha(0.12) }
+        } else if c.dark {
+            c.card_rim()
+        } else {
+            smooth_core::color::Color::BLACK.alpha(0.09)
+        };
+        ui.p.fill(btn, btn.h / 2.0, fill);
+        ui.p.stroke(btn, btn.h / 2.0, 1.0, rim);
+    };
     if t.can_prev {
-        ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(Cmd::Prev));
+        let pr = p.center(32.0, 32.0);
+        glass_btn(ui, pr, false);
+        ui.p.icon(g::PREV, pr, 13.0, c.text);
+        ui.spot(pr, tr("Previous"), 16.0, Act::Media(Cmd::Prev));
     }
-    ui.p.circle(k.cx(), k.cy(), 16.0, c.text);
-    let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
-    ui.p.icon(if t.playing { g::PAUSE } else { g::PLAY }, k, 14.0, ink);
-    ui.spot(k, if t.playing { tr("Pause") } else { tr("Play") }, 16.0, Act::Media(Cmd::Toggle));
+    // Signature luminous Liquid Glass Play/Pause orb.
+    glass_btn(ui, k, true);
+    ui.p.icon(if t.playing { g::PAUSE } else { g::PLAY }, k, 15.0, if c.dark { smooth_core::color::Color::WHITE } else { smooth_core::color::rgb(0x131318) });
+    ui.spot(k, if t.playing { tr("Pause") } else { tr("Play") }, 19.0, Act::Media(Cmd::Toggle));
     if t.can_next {
-        ui.icon_button(n, g::NEXT, tr("Next"), Act::Media(Cmd::Next));
+        let nr = n.center(32.0, 32.0);
+        glass_btn(ui, nr, false);
+        ui.p.icon(g::NEXT, nr, 13.0, c.text);
+        ui.spot(nr, tr("Next"), 16.0, Act::Media(Cmd::Next));
     }
 }
 

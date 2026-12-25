@@ -70,6 +70,11 @@ impl Frame {
             self.shape.SetFillBrush(&b)
         }
     }
+    /// Add a delicate luminous border around a filled highlight frame (liquid glass hover glow).
+    pub fn rim(&self, gfx: &Gfx, width: f32, col: Color) -> Result<()> {
+        self.shape.SetStrokeThickness(width)?;
+        self.shape.SetStrokeBrush(&gfx.compositor.CreateColorBrushWithColor(ui_color(col))?)
+    }
     pub fn at(&self) -> Option<Rect> {
         self.at.get()
     }

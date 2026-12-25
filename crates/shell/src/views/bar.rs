@@ -64,6 +64,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 fn pill_height(st: &State) -> f32 {
     match st.pill() {
         Pill::Toast => 62.0,
+        Pill::Media => 48.0,
         _ => PILL_H,
     }
 }
@@ -122,7 +123,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
-            Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
+            Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Quick(Quick::Media))),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
         Island::Memory => w("Memory"),
@@ -495,9 +496,19 @@ pub fn greeting(st: &State) -> String {
         format!("{hello}, {name}")
     }
 }
+/// Signature emerald green accent for Spotify branding.
+pub const SPOTIFY_GREEN: Color = smooth_core::color::rgb(0x1db954);
+pub fn is_spotify(app: &str) -> bool {
+    app.to_lowercase().contains("spotify")
+}
 /// The colour of the album cover, if that is wanted and there is one.
 pub fn music_color(st: &State) -> Color {
-    st.cover.as_ref().and_then(|c| c.2).filter(|_| st.cfg.look.album_colour).unwrap_or(st.pal.accent)
+    st.cover
+        .as_ref()
+        .and_then(|c| c.2)
+        .filter(|_| st.cfg.look.album_colour)
+        .or_else(|| st.track.as_ref().filter(|t| is_spotify(&t.app)).map(|_| SPOTIFY_GREEN))
+        .unwrap_or(st.pal.accent)
 }
 
 /// Where the picture of a screenshot sits in the pill.
@@ -545,20 +556,52 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
+            let mc = music_color(st);
+            let spotify = is_spotify(&t.app);
+            // Subtle progress hairline nestled cleanly along the flat bottom edge of the capsule.
+            if t.duration > 0.0 {
+                let prog = (t.now() / t.duration).clamp(0.0, 1.0) as f32;
+                if let Some(ui) = &mut f.ui {
+                    let area = ui.p.area();
+                    let inset = (area.h * 0.56).min(area.w * 0.25);
+                    let track_r = rect(inset, area.bottom() - 4.5, (area.w - inset * 2.0).max(1.0), 2.4);
+                    ui.p.fill(track_r, 1.2, Color::WHITE.alpha(if c.dark { 0.16 } else { 0.42 }));
+                    ui.p.fill_gradient(
+                        rect(track_r.x, track_r.y, (track_r.w * prog).max(3.0), track_r.h),
+                        1.2,
+                        &[(0.0, mc.alpha(0.82)), (1.0, mc.mix(Color::WHITE, 0.28))],
+                        true,
+                    );
+                }
+            }
             f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
+            f.add(34.0, |ui, r| {
+                let cov = r.center(32.0, 32.0);
+                // Quiet album-color edge halo behind cover artwork.
+                ui.p.fill(cov.inset(-1.0, -1.0), 11.0, mc.alpha(if c.dark { 0.14 } else { 0.10 }));
                 match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
-                    None => ui.picture(&IconRef::App(t.app.clone()), r),
+                    Some(k) => {
+                        ui.p.image(&k.1, cov, 10.0, 1.0);
+                        ui.p.stroke(cov, 10.0, 1.0, Color::WHITE.alpha(if c.dark { 0.16 } else { 0.42 }));
+                    }
+                    None => {
+                        ui.p.fill(cov, 10.0, c.track);
+                        ui.picture(&IconRef::App(t.app.clone()), cov.center(22.0, 22.0));
+                    }
+                }
+                if spotify {
+                    // Tiny luminous Spotify status dot.
+                    let dot = rect(cov.right() - 8.5, cov.bottom() - 8.5, 9.0, 9.0);
+                    ui.p.circle(dot.cx(), dot.cy(), 5.0, if c.dark { smooth_core::color::rgb(0x0c0c10) } else { Color::WHITE });
+                    ui.p.circle(dot.cx(), dot.cy(), 3.6, SPOTIFY_GREEN);
                 }
             });
             f.gap(10.0);
-            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.2, 400, None).0).ceil() + 2.0;
+            let shown = w.clamp(68.0, 204.0);
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
-                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+                let (title, artist) = if t.artist.is_empty() { (rect(r.x, 4.0, r.w, 38.0), None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 15.0))) };
                 let style = Ui::style(13.0, 600, c.text, Align::Left);
                 if full > r.w && st.cfg.look.marquee && st.look.animations {
                     ui.out.marquee = Some((title, t.title.clone(), style));
@@ -566,12 +609,21 @@ fn pill(f: &mut Flow, st: &State) {
                     ui.p.text(&t.title, title, style);
                 }
                 if let Some(a) = artist {
-                    ui.text(&t.artist, a, 11.5, 400, c.dim);
+                    ui.text(&t.artist, a, 11.2, 400, c.dim);
                 }
             });
-            f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(16.0);
+            f.gap(10.0);
+            f.add(24.0, |ui, r| ui.out.wave = Some((r.center(24.0, 18.0), mc.mix(Color::WHITE, if c.dark { 0.16 } else { 0.0 }))));
+            f.gap(8.0);
+            // Inline Liquid Glass Play/Pause micro-button.
+            f.add(28.0, |ui, r| {
+                let b = r.center(28.0, 28.0);
+                ui.p.fill(b, 14.0, if c.dark { Color::WHITE.alpha(0.10) } else { Color::WHITE.alpha(0.68) });
+                ui.p.stroke(b, 14.0, 1.0, if c.dark { c.card_rim() } else { Color::BLACK.alpha(0.09) });
+                ui.p.icon(if t.playing { g::PAUSE } else { g::PLAY }, b, 11.0, c.text);
+                ui.spot(b, if t.playing { tr("Pause") } else { tr("Play") }, 14.0, Act::Media(smooth_platform::media::Cmd::Toggle));
+            });
+            f.gap(9.0);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };

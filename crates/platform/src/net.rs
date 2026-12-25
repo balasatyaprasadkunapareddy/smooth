@@ -38,6 +38,7 @@ pub struct Net {
     /// `None`: this computer has no such radio.
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
+    pub airplane: bool,
     pub networks: Vec<Wifi>,
     /// Windows wants the location permission before it lists networks.
     pub blocked: bool,
@@ -52,6 +53,7 @@ pub enum Cmd {
     Scan,
     WifiPower(bool),
     BluetoothPower(bool),
+    Airplane(bool),
     Connect(String, Option<String>),
     /// See whether joining this network has worked; so many looks are left.
     Check(String, u8),
@@ -267,6 +269,11 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
             match cmd {
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
+                Cmd::Airplane(on) => {
+                    power(RadioKind::WiFi, !on);
+                    power(RadioKind::Bluetooth, !on);
+                    net.airplane = on;
+                }
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
                     if Wlan::open().is_some_and(|w| w.connect(&ssid, pw.as_deref())) {
@@ -299,14 +306,30 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
             status(&mut net);
             let on = |k| radio(k).map(|r| r.State().is_ok_and(|s| s == RadioState::On));
             (net.wifi, net.bluetooth) = (on(RadioKind::WiFi), on(RadioKind::Bluetooth));
-            if scan {
-                if let Some(w) = Wlan::open() {
+            net.airplane = net.wifi != Some(true) && net.bluetooth != Some(true) && (net.wifi.is_some() || net.bluetooth.is_some());
+            // Always try to show the real connected Wi-Fi SSID name even on Refresh (not only Scan).
+            if let Some(w) = Wlan::open() {
+                if scan {
                     unsafe { WlanScan(w.handle, &w.interface, None, None, None) };
-                    match w.list() {
-                        Ok(l) => (net.networks, net.blocked) = (l, false),
-                        Err(e) => net.blocked = e == ERROR_ACCESS_DENIED.0,
-                    }
                 }
+                match w.list() {
+                    Ok(l) => {
+                        if let Some(c) = l.iter().find(|x| x.connected) {
+                            if net.name.is_empty() || net.name.eq_ignore_ascii_case("wi-fi") {
+                                net.name.clone_from(&c.ssid);
+                            }
+                            net.wireless = true;
+                            net.online = true;
+                        }
+                        if scan || net.networks.is_empty() {
+                            (net.networks, net.blocked) = (l, false);
+                        }
+                    }
+                    Err(e) if scan => net.blocked = e == ERROR_ACCESS_DENIED.0,
+                    Err(_) => {}
+                }
+            }
+            if scan {
                 net.devices = if net.bluetooth == Some(true) { paired() } else { vec![] };
             }
             if last.as_ref() != Some(&net) {

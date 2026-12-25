@@ -115,19 +115,39 @@ pub enum Cmd {
     Set(isize, f32),
 }
 
+/// Query whether Windows is currently running on AC power.
+fn on_ac() -> bool {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).is_ok() && s.ACLineStatus == 1 }
+}
+
 const QUERY: u32 = 0x23_0498;
 const SET: u32 = 0x23_049C;
 /// The laptop's own panel.
 fn panel(set: Option<f32>) -> Option<f32> {
     unsafe {
-        let h = CreateFileW(w!(r"\\.\LCD"), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None).ok()?;
+        let access = if set.is_some() { GENERIC_READ.0 | GENERIC_WRITE.0 } else { 0 };
+        let h = CreateFileW(w!(r"\\.\LCD"), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None)
+            .or_else(|_| CreateFileW(w!(r"\\.\LCD"), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None))
+            .ok()?;
         let mut n = 0u32;
         let r = if let Some(v) = set {
-            let b = [3u8, (v * 100.0).round() as u8, (v * 100.0).round() as u8];
+            let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
+            let b = [3u8, pct, pct];
             DeviceIoControl(h, SET, Some(b.as_ptr() as _), 3, None, 0, Some(&mut n), None).ok().map(|_| v)
         } else {
             let mut b = [0u8; 3];
-            DeviceIoControl(h, QUERY, None, 0, Some(b.as_mut_ptr() as _), 3, Some(&mut n), None).ok().filter(|_| n == 3).map(|_| if b[0] == 1 { b[1] } else { b[2] } as f32 / 100.0)
+            DeviceIoControl(h, QUERY, None, 0, Some(b.as_mut_ptr() as _), 3, Some(&mut n), None)
+                .ok()
+                .filter(|_| n == 3)
+                .map(|_| {
+                    let raw = match b[0] & 3 {
+                        1 => b[1],
+                        2 => b[2],
+                        _ => if on_ac() { b[1] } else { b[2] },
+                    };
+                    (raw.min(100) as f32) / 100.0
+                })
         };
         let _ = CloseHandle(h);
         r

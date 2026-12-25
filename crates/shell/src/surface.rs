@@ -72,6 +72,7 @@ impl Body {
         let scroller = c.CreateContainerVisual()?;
         clip.Children()?.InsertAtTop(&scroller)?;
         let hover = Frame::new(cx.gfx, (a.w, total * k), 0.0, cx.st.pal.glow)?;
+        let _ = hover.rim(cx.gfx, (1.0 * k).max(1.0), cx.st.pal.card_rim());
         scroller.Children()?.InsertAtTop(&hover.visual)?;
         let thumb = c.CreateSpriteVisual()?;
         thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.faint))?)?;
@@ -641,6 +642,7 @@ impl Page {
             Some((Place::Chrome(_), r, q)) => {
                 if self.hover.is_none() {
                     let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, cx.st.pal.glow)?;
+                    let _ = f.rim(cx.gfx, (1.0 * k).max(1.0), cx.st.pal.card_rim());
                     self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
                     self.hover = Some(f);
                 }
@@ -789,10 +791,10 @@ impl Surface {
             if !into.is_zero() {
                 let (ax, ay) = self.glass.anchor();
                 for v in [&next.root, &next.above] {
-                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
-                    // It opens up together with the glass.
+                    fade(v, Some(0.0), 1.0, into, out.mul_f32(0.45))?;
+                    // It opens up together with the glass (never touch Offset — `glass.pin` owns it!).
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
+                    zoom(v, Some(0.95), 1.0, into * 2)?;
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
@@ -803,6 +805,14 @@ impl Surface {
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
+    }
+    /// Guide the cursor-reactive specular glow across this surface's glass.
+    pub fn shine_at(&self, cx: &Cx, at: Option<(f32, f32)>) -> Result<()> {
+        let time = cx.motion.content_in().mul_f32(0.8);
+        match at {
+            Some((x, y)) if !cx.motion.reduced => self.glass.shine_at(x * cx.scale, y * cx.scale, true, time),
+            _ => self.glass.shine_at(0.0, 0.0, false, time),
+        }
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {

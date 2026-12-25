@@ -54,6 +54,8 @@ pub enum Quick {
     Bluetooth,
     Sound,
     Power,
+    Media,
+    Edit,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -193,6 +195,8 @@ pub enum Act {
     Session(Session),
     Wifi(bool),
     Bluetooth(bool),
+    Airplane(bool),
+    ToggleTile(String),
     Connect(String, bool),
     Disconnect,
     Output(String),
