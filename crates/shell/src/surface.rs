@@ -526,6 +526,14 @@ impl Page {
         Ok(())
     }
 
+    /// Horizontal slide-in strictly on the clipped `body` scroller (leaves `chrome` completely still).
+    pub fn slide_body(&self, dx: f32, scale: f32, time: Duration) {
+        let Some(b) = &self.body else { return };
+        if let Ok(v) = b.scroller.cast::<Visual>() {
+            let _ = v.SetCenterPoint(Vector3 { X: b.area.w * scale * 0.5, Y: b.area.h * scale * 0.5, Z: 0.0 });
+            let _ = play::slide_in(&v, dx, time);
+        }
+    }
     /// The side of a picture that is towards the edge of the screen.
     fn ground(&self, cx: &Cx, h: f32) -> f32 {
         if cx.st.cfg.bar.edge == Edge::Bottom {
@@ -784,7 +792,7 @@ impl Surface {
     /// `anchor`: the point that stays while the glass grows.
     pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         let glass = Glass::new(cx.gfx, overlay)?;
-        if matches!(what, What::Menu(_) | What::Quick(crate::state::Quick::Wifi | crate::state::Quick::Bluetooth | crate::state::Quick::Sound)) {
+        if matches!(what, What::Menu(_) | What::Quick(crate::state::Quick::Wifi | crate::state::Quick::Bluetooth | crate::state::Quick::Sound | crate::state::Quick::Media)) {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;

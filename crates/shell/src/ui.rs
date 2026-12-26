@@ -102,6 +102,16 @@ pub enum Role {
     Field,
 }
 
+/// Visual metadata for animating the actual orb + symbol when a quick toggle turns ON or OFF.
+#[derive(Clone, Copy, Debug)]
+pub struct ToggleAnim {
+    pub orb: Rect,
+    pub glyph: char,
+    pub size: f32,
+    pub col: Color,
+    pub on: bool,
+}
+
 #[derive(Clone)]
 pub struct Spot {
     pub r: Rect,
@@ -125,6 +135,8 @@ pub struct Spot {
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
     pub pic: Option<String>,
+    /// Optional orb + symbol pop animation fired when toggling this spot.
+    pub anim: Option<ToggleAnim>,
 }
 
 /// A picture that keeps its identity between redraws, so it can glide to its new place.
@@ -243,6 +255,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             drag: None,
             take: None,
             pic: None,
+            anim: None,
         });
         self.out.spots.last_mut().unwrap()
     }
@@ -434,7 +447,7 @@ pub fn bytes(n: u64) -> String {
     format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
 }
 
-/// Sleek playback scrubber with a soft luminous glow radiating from the playhead tip.
+/// Sleek playback scrubber with a bent backward-sweeping sunray glow radiating from the playhead tip.
 pub fn glow_track(p: &Painter, bar: Rect, v: f32, tint: Color, dark: bool) {
     let v = v.clamp(0.0, 1.0);
     let r = bar.h / 2.0;
@@ -446,26 +459,38 @@ pub fn glow_track(p: &Painter, bar: Rect, v: f32, tint: Color, dark: bool) {
     }
     let tip_x = (bar.x + fw).min(bar.right());
     let cy = bar.cy();
-    // Smooth feathered optical glow trailing gently behind the playhead tip (zero hard rings).
+    // Nested concave sunray cones curving strictly backward behind the playhead tip (soft vertical feathering).
     let bloom = tint.mix(Color::WHITE, 0.78);
-    let peak = if dark { 0.42 } else { 0.50 };
-    let wide = (fw * 0.65).clamp(20.0, 42.0);
-    let ry = (bar.h * 3.0).clamp(8.0, 15.0);
-    p.radial_glow(
-        (tip_x - wide * 0.22).max(bar.x),
-        cy,
-        wide,
-        ry,
-        &[
-            (0.0, Color::WHITE.alpha(peak)),
-            (0.28, bloom.alpha(peak * 0.52)),
-            (0.62, bloom.alpha(peak * 0.16)),
-            (1.0, bloom.alpha(0.0)),
-        ],
-    );
+    let peak = if dark { 1.0 } else { 0.72 };
+    let max_tail = (bar.h * 15.0).clamp(32.0, 86.0);
+    let tail = (fw * 0.88).min(max_tail).max(12.0);
+    let max_flare = (bar.h * 3.6).clamp(7.5, 19.0);
+    let layers: [(f32, f32, f32, f32); 4] = [
+        (1.00, 1.00, 0.085, 0.045),
+        (0.92, 0.70, 0.13, 0.075),
+        (0.80, 0.44, 0.21, 0.12),
+        (0.62, 0.24, 0.36, 0.20),
+    ];
+    for (tk, fk, a0, a1) in layers {
+        let lt = (tail * tk).min(fw.max(8.0));
+        let lf = (max_flare * fk).max(r + 0.5);
+        p.sunray_glow(
+            tip_x,
+            cy,
+            lt,
+            lf,
+            r * 0.78,
+            &[
+                (0.0, Color::WHITE.alpha(a0 * peak)),
+                (0.26, bloom.alpha(a1 * peak)),
+                (0.68, bloom.alpha(a1 * 0.24 * peak)),
+                (1.0, bloom.alpha(0.0)),
+            ],
+        );
+    }
     // Tinted played track warming cleanly into pure luminous white at the tip.
-    let start = if dark { tint.mix(Color::WHITE, 0.36).alpha(0.86) } else { tint.mix(Color::WHITE, 0.12).alpha(0.90) };
-    let mid = tint.mix(Color::WHITE, 0.72).alpha(0.95);
-    let end = Color::WHITE.alpha(if dark { 0.99 } else { 0.98 });
-    p.fill_gradient(rect(bar.x, bar.y, fw, bar.h), r, &[(0.0, start), (0.68, mid), (1.0, end)], true);
+    let start = if dark { tint.mix(Color::WHITE, 0.38).alpha(0.88) } else { tint.mix(Color::WHITE, 0.12).alpha(0.90) };
+    let mid = tint.mix(Color::WHITE, 0.76).alpha(0.96);
+    let end = Color::WHITE.alpha(if dark { 1.0 } else { 0.99 });
+    p.fill_gradient(rect(bar.x, bar.y, fw, bar.h), r, &[(0.0, start), (0.64, mid), (1.0, end)], true);
 }

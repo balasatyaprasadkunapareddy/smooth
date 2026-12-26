@@ -182,6 +182,124 @@ pub fn window_ghost(gfx: &Rc<Gfx>, win_r: Rect, icon_r: Rect, dark: bool, kind: 
     Ok(root)
 }
 
+/// Luminous expanding glass ripple centered on a toggled orb, pill, or switch (GPU compositor).
+pub fn ripple(gfx: &Rc<Gfx>, cx: f32, cy: f32, radius: f32, col: Color, time: Duration) -> Result<ContainerVisual> {
+    let c = &gfx.compositor;
+    let d = (radius * 2.0).max(24.0);
+    let disc = c.CreateSpriteVisual()?;
+    disc.SetSize(Vector2 { X: d, Y: d })?;
+    disc.SetCenterPoint(Vector3 { X: d * 0.5, Y: d * 0.5, Z: 0.0 })?;
+    disc.SetOffset(Vector3 { X: cx - d * 0.5, Y: cy - d * 0.5, Z: 0.0 })?;
+    let brush = c.CreateRadialGradientBrush()?;
+    brush.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(col.alpha(0.0)))?)?;
+    brush.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.55, ui_color(col.alpha(0.32)))?)?;
+    brush.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.84, ui_color(col.alpha(0.58)))?)?;
+    brush.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(col.alpha(0.0)))?)?;
+    disc.SetBrush(&brush)?;
+
+    let root = c.CreateContainerVisual()?;
+    root.Children()?.InsertAtTop(&disc)?;
+
+    let ease_out = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })?;
+    let v: Visual = disc.cast()?;
+    let anim = |prop: &HSTRING, from: f32, to: f32| -> Result<()> {
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, from)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &ease_out)?;
+        a.SetDuration(span(time))?;
+        v.StartAnimation(prop, &a)
+    };
+    anim(h!("Scale.X"), 0.32, 1.65)?;
+    anim(h!("Scale.Y"), 0.32, 1.65)?;
+    anim(h!("Opacity"), 0.90, 0.0)?;
+    Ok(root)
+}
+
+/// Crisp compositor overlay of the actual toggled orb + glyph that pops, twists, and blooms
+/// directly over the button when turned ON or OFF.
+#[allow(clippy::too_many_arguments)]
+pub fn toggle_symbol(
+    gfx: &Rc<Gfx>,
+    orb: Rect,
+    glyph: char,
+    icon_size: f32,
+    orb_fill: Color,
+    glyph_col: Color,
+    on: bool,
+    scale: f32,
+    time: Duration,
+) -> Result<ContainerVisual> {
+    let c = &gfx.compositor;
+    let pad = 6.0;
+    let lw = orb.w + pad * 2.0;
+    let lh = orb.h + pad * 2.0;
+    let layer = gfx.layer()?;
+    layer.paint(lw, lh, scale, |p| {
+        let local = Rect { x: pad, y: pad, w: orb.w, h: orb.h };
+        let rad = orb.w.min(orb.h) * 0.5;
+        p.circle(local.cx(), local.cy(), rad, orb_fill);
+        if on {
+            p.stroke(local, rad, 1.0, Color::WHITE.alpha(0.45));
+        }
+        p.icon(glyph, local, icon_size, glyph_col);
+    })?;
+    let (pw, ph) = (lw * scale, lh * scale);
+    layer.visual.SetSize(Vector2 { X: pw, Y: ph })?;
+    layer.visual.SetCenterPoint(Vector3 { X: pw * 0.5, Y: ph * 0.5, Z: 0.0 })?;
+    layer.visual.SetOffset(Vector3 { X: orb.cx() * scale - pw * 0.5, Y: orb.cy() * scale - ph * 0.5, Z: 0.0 })?;
+
+    let root = c.CreateContainerVisual()?;
+    root.Children()?.InsertAtTop(&layer.visual)?;
+
+    let v: Visual = layer.visual.cast()?;
+    let ease_out = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })?;
+    let ease_pop = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.22, Y: 1.35 }, Vector2 { X: 0.36, Y: 1.0 })?;
+    let kf = |prop: &HSTRING, keys: &[(f32, f32)], ease: &CubicBezierEasingFunction| -> Result<()> {
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        for (i, &(t, val)) in keys.iter().enumerate() {
+            if i == 0 {
+                a.InsertKeyFrame(t, val)?;
+            } else {
+                a.InsertKeyFrameWithEasingFunction(t, val, ease)?;
+            }
+        }
+        a.SetDuration(span(time))?;
+        v.StartAnimation(prop, &a)
+    };
+    if on {
+        kf(h!("Scale.X"), &[(0.0, 0.56), (0.42, 1.18), (0.72, 0.96), (1.0, 1.0)], &ease_pop)?;
+        kf(h!("Scale.Y"), &[(0.0, 0.56), (0.42, 1.18), (0.72, 0.96), (1.0, 1.0)], &ease_pop)?;
+        kf(h!("RotationAngleInDegrees"), &[(0.0, -20.0), (0.50, 5.0), (1.0, 0.0)], &ease_out)?;
+        kf(h!("Opacity"), &[(0.0, 1.0), (0.64, 1.0), (1.0, 0.0)], &ease_out)?;
+    } else {
+        kf(h!("Scale.X"), &[(0.0, 1.05), (0.42, 0.78), (1.0, 1.0)], &ease_out)?;
+        kf(h!("Scale.Y"), &[(0.0, 1.05), (0.42, 0.78), (1.0, 1.0)], &ease_out)?;
+        kf(h!("RotationAngleInDegrees"), &[(0.0, 12.0), (1.0, 0.0)], &ease_out)?;
+        kf(h!("Opacity"), &[(0.0, 0.95), (1.0, 0.0)], &ease_out)?;
+    }
+    Ok(root)
+}
+
+/// Smooth horizontal glide on a panel's inner layer (never touches `glass.pin()` on `root`).
+pub fn slide_in(v: &Visual, dx: f32, time: Duration) -> Result<()> {
+    if time.is_zero() {
+        return Ok(());
+    }
+    let c = v.Compositor()?;
+    let ease_out = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })?;
+    let anim = |prop: &HSTRING, from: f32, to: f32, dur: Duration| -> Result<()> {
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, from)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, to, &ease_out)?;
+        a.SetDuration(span(dur))?;
+        v.StartAnimation(prop, &a)
+    };
+    anim(h!("Offset.X"), dx, 0.0, time)?;
+    anim(h!("Scale.X"), 0.965, 1.0, time)?;
+    anim(h!("Scale.Y"), 0.965, 1.0, time)?;
+    anim(h!("Opacity"), 0.35, 1.0, time.mul_f32(0.76))
+}
+
 /// Round light, fading towards its rim.
 fn light(c: &Compositor, col: Color) -> Result<CompositionRadialGradientBrush> {
     let b = c.CreateRadialGradientBrush()?;

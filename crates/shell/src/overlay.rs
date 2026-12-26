@@ -462,12 +462,30 @@ impl Overlay {
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
-        let main_rect = self.bar.iter().find(|(_, s)| matches!(s.what, What::Quick(Quick::Main))).map(|(_, s)| s.rect);
+        let main_rect = self
+            .bar
+            .iter()
+            .map(|(_, s)| s)
+            .chain(self.pop.iter())
+            .find(|s| matches!(s.what, What::Quick(Quick::Main)))
+            .map(|s| s.rect);
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
+                What::Quick(Quick::Media) => {
+                    // Separate Liquid Glass pop-up over Control Center, keeping original Quick::Media size.
+                    if let Some(mr) = main_rect {
+                        let x = (mr.cx() - s.0 * 0.5).clamp(12.0, (cx.ctx.w - s.0 - 12.0).max(12.0));
+                        let y = (mr.bottom() - s.1).clamp(12.0, (cx.ctx.h - s.1 - 12.0).max(12.0));
+                        rect(x, y, s.0, s.1)
+                    } else {
+                        let x = (p.from.x - s.0 * 0.5).clamp(12.0, (cx.ctx.w - s.0 - 12.0).max(12.0));
+                        let y = (p.from.y - s.1 * 0.5).clamp(12.0, (cx.ctx.h - s.1 - 12.0).max(12.0));
+                        rect(x, y, s.0, s.1)
+                    }
+                }
                 What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound) => {
                     // Sit cleanly SIDE-BY-SIDE right beside the Control Center (zero overlap, never sky-high!).
                     let gap = 12.0;
@@ -498,16 +516,21 @@ impl Overlay {
         let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
-                (Some(old), Some(p)) if matches!(p.what, What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound)) && old.what != p.what => {
+                (Some(old), Some(p)) if matches!(p.what, What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound | Quick::Media)) && old.what != p.what => {
                     let prev = slot.take().unwrap();
                     prev.glass.pop_out(motion.popover().max(Duration::from_millis(180)))?;
                     self.leaving.push((prev, None));
                     let r = rect_of(&p);
                     let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
-                    let anchor_x = if main_rect.is_some_and(|mr| r.x > mr.cx()) { r.x } else { r.right() };
+                    let anchor_pt = if matches!(p.what, What::Quick(Quick::Media)) {
+                        (r.cx(), r.cy())
+                    } else {
+                        let ax = if main_rect.is_some_and(|mr| r.x > mr.cx()) { r.x } else { r.right() };
+                        (ax, r.cy())
+                    };
                     let time = motion.popover().max(Duration::from_millis(240));
-                    s.glass.pop_in((anchor_x * self.scale, r.cy() * self.scale), time)?;
+                    s.glass.pop_in((anchor_pt.0 * self.scale, anchor_pt.1 * self.scale), time)?;
                     *slot = Some(s);
                 }
                 (Some(s), Some(p)) => {
@@ -520,6 +543,7 @@ impl Overlay {
                     let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
+                        What::Quick(Quick::Media) => (r.cx(), r.cy()),
                         What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound) => {
                             let ax = if main_rect.is_some_and(|mr| r.x > mr.cx()) { r.x } else { r.right() };
                             (ax, r.cy())
@@ -530,7 +554,7 @@ impl Overlay {
                     };
                     let time = if p.what == What::Switcher {
                         motion.popover().mul_f32(0.6)
-                    } else if matches!(p.what, What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound)) {
+                    } else if matches!(p.what, What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound | Quick::Media)) {
                         motion.popover().max(Duration::from_millis(260))
                     } else {
                         motion.popover()
@@ -919,6 +943,72 @@ impl Overlay {
     pub fn land(&self, i: Island, motion: Motion) {
         if let Some(s) = self.surface(Slot::Bar(i)).filter(|_| !motion.reduced && self.side.shows(i)) {
             let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
+        }
+    }
+    /// Tactile expanding glass ripple directly over a toggled orb, pill, or switch.
+    pub fn pulse(&mut self, motion: Motion, r: Rect, col: smooth_core::color::Color) {
+        if motion.reduced || self.side == Side::Gone {
+            return;
+        }
+        let k = self.scale;
+        let radius = (r.w.min(r.h) * 0.55 * k).clamp(18.0 * k, 58.0 * k);
+        let time = Duration::from_millis(340);
+        if let Ok(v) = smooth_compose::play::ripple(&self.gfx, r.cx() * k, r.cy() * k, radius, col, time) {
+            if self.panels.Children().and_then(|c| c.InsertAtTop(&v)).is_ok() {
+                self.ghosts.push((v, Instant::now() + time));
+            }
+        }
+    }
+    /// Tactile ripple + crisp popping/twisting orb symbol overlay when a toggle turns ON or OFF.
+    pub fn animate_toggle(&mut self, st: &State, motion: Motion, anim: crate::ui::ToggleAnim) {
+        if motion.reduced || self.side == Side::Gone {
+            return;
+        }
+        let k = self.scale;
+        let dark = st.pal.dark;
+        let ring_col = if anim.on {
+            if anim.col == smooth_core::color::rgb(0x16161c) {
+                smooth_core::color::Color::WHITE
+            } else {
+                anim.col
+            }
+        } else {
+            st.pal.dim
+        };
+        let r_px = (anim.orb.w.min(anim.orb.h) * 0.62 * k).clamp(20.0 * k, 62.0 * k);
+        let r_time = Duration::from_millis(if anim.on { 380 } else { 280 });
+        if let Ok(rv) = smooth_compose::play::ripple(&self.gfx, anim.orb.cx() * k, anim.orb.cy() * k, r_px, ring_col, r_time) {
+            if self.panels.Children().and_then(|c| c.InsertAtTop(&rv)).is_ok() {
+                self.ghosts.push((rv, Instant::now() + r_time));
+            }
+        }
+        let (orb_fill, glyph_col) = if anim.on {
+            (smooth_core::color::Color::WHITE.alpha(if dark { 0.96 } else { 0.98 }), anim.col)
+        } else if dark {
+            (smooth_core::color::Color::WHITE.alpha(0.16), smooth_core::color::Color::WHITE.alpha(0.92))
+        } else {
+            (smooth_core::color::Color::BLACK.alpha(0.11), smooth_core::color::rgb(0x16161c))
+        };
+        let s_time = Duration::from_millis(if anim.on { 420 } else { 300 });
+        if let Ok(sv) = smooth_compose::play::toggle_symbol(&self.gfx, anim.orb, anim.glyph, anim.size, orb_fill, glyph_col, anim.on, k, s_time) {
+            if self.panels.Children().and_then(|c| c.InsertAtTop(&sv)).is_ok() {
+                self.ghosts.push((sv, Instant::now() + s_time));
+            }
+        }
+    }
+    /// Smooth horizontal glide on ONLY Control Center's right tile matrix (left side stays fixed).
+    pub fn slide_quick(&self, motion: Motion, dir: f32) {
+        if motion.reduced {
+            return;
+        }
+        let found = self
+            .bar
+            .iter()
+            .map(|(_, s)| s)
+            .chain(self.pop.iter())
+            .find(|s| matches!(s.what, What::Quick(Quick::Main)));
+        if let Some(s) = found {
+            s.page.slide_body(dir * 48.0 * self.scale, self.scale, Duration::from_millis(300));
         }
     }
     /// Smooth GPU-compositor frosted card animation for window open, minimize, or close.

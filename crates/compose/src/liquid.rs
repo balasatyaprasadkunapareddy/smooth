@@ -50,6 +50,7 @@ struct BlurCB {
 struct LiquidCB {
     screen: [f32; 4],            // (w, h, 1/w, 1/h)
     params: [f32; 4],            // (count, scale, dark (0/1), strength)
+    bbox: [f32; 4],              // (min_x, min_y, max_x, max_y) union of active shapes
     rects: [[f32; 4]; MAX_SHAPES],
     meta: [[f32; 4]; MAX_SHAPES], // (radius, 1.0, 0.0, 0.0)
 }
@@ -59,6 +60,7 @@ impl Default for LiquidCB {
         Self {
             screen: [1.0; 4],
             params: [0.0; 4],
+            bbox: [0.0; 4],
             rects: [[0.0; 4]; MAX_SHAPES],
             meta: [[0.0; 4]; MAX_SHAPES],
         }
@@ -139,6 +141,7 @@ float4 ps_copy(VSOut i) : SV_Target {
 cbuffer LiquidCB : register(b0) {
     float4 g_screen;      // (w, h, 1/w, 1/h)
     float4 g_params;      // (count, scale, dark, strength)
+    float4 g_bbox;        // (min_x, min_y, max_x, max_y)
     float4 g_rects[16];   // (cx, cy, hx, hy)
     float4 g_meta[16];    // (radius, active, 0, 0)
 };
@@ -170,6 +173,10 @@ float ign(float2 p) {
 
 float4 ps_liquid(VSOut i) : SV_Target {
     float2 px = i.pos.xy;
+    // Ultra-fast union-bbox rejection: skips the SDF loop on ~90% of empty desktop pixels.
+    if (px.x < g_bbox.x || px.y < g_bbox.y || px.x > g_bbox.z || px.y > g_bbox.w) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
     int count = (int)g_params.x;
     float scale = max(g_params.y, 1.0);
     float dark = g_params.z;
@@ -197,27 +204,40 @@ float4 ps_liquid(VSOut i) : SV_Target {
     float  r  = g_meta[bestIdx].x;
     float2 n  = gradRoundBox(lp, b, r);
 
-    // Physical curved-glass bevel width proportional to piece size (compact pills vs large panels).
+    // Balanced curved-glass meniscus bevel proportional to piece size (compact pills vs large panels).
     float minHalf = min(b.x, b.y);
-    float bezel = clamp(minHalf * 0.72, 14.0 * scale, 32.0 * scale);
+    float bezel = clamp(minHalf * 0.76, 14.0 * scale, 34.0 * scale);
     float inside = max(-bestD, 0.0);
     float t = saturate(inside / bezel); // 0 at outer glass edge -> 1 inside flat core
-
-    // Smooth optical convex-dome slope (strong refraction right along corners/edges, zero inside core).
     float edge = 1.0 - t;
-    float lensCurve = edge * edge * (3.0 - 2.0 * edge); // smoothstep shape
-    // Slight steeper rim bend near the very outer edge like iOS 26 liquid lens.
-    float bendMag = (lensCurve * 16.0 + pow(edge, 3.0) * 14.0) * scale;
 
-    // Subtle inward magnification near the rim (real curved glass bends rays toward normal).
+    // Detect rounded corners (0 on straight sides, 1 at 45° corners) with refined, natural lensing.
+    float corner = saturate(abs(n.x) * abs(n.y) * 2.0);
+    float cornerBoost = 1.0 + 0.34 * corner;
+
+    // Refined Snell's-law meniscus curve: smooth optical bend without over-pinching corners.
+    float dome = sqrt(max(1.0 - edge * edge, 0.08));
+    float snellSlope = clamp(edge / dome, 0.0, 2.1);
+    float lensCurve = edge * edge * (3.0 - 2.0 * edge);
+    float bendMag = (lensCurve * 10.5 + snellSlope * 6.5) * cornerBoost * scale;
+
+    // Gentle tangential curve around rounded corners (clean optical wrap, zero harsh warp).
+    float2 cornerSign = float2(lp.x >= 0.0 ? 1.0 : -1.0, lp.y >= 0.0 ? 1.0 : -1.0);
+    float2 tang = float2(-n.y, n.x) * sign(dot(float2(-n.y, n.x), -cornerSign * 0.5));
+    float2 refrVec = normalize(-n + tang * (0.14 * corner * edge));
     float2 uvBase = i.uv;
-    float2 refrDir = -n * g_screen.zw;
+    float2 refrDir = refrVec * g_screen.zw;
     float2 uvG = clamp(uvBase + refrDir * bendMag, 0.001, 0.999);
 
-    // Chromatic dispersion: delicate RGB refractive separation strictly on curved glass edges.
-    float disp = (pow(edge, 2.2) * 2.35) * scale;
+    // Subtle prism chromatic dispersion strictly on curved bevels/corners.
+    float disp = (pow(edge, 2.1) * (1.3 + 1.1 * corner)) * scale;
     float2 uvR = clamp(uvBase + refrDir * (bendMag + disp), 0.001, 0.999);
     float2 uvB = clamp(uvBase + refrDir * max(bendMag - disp, 0.0), 0.001, 0.999);
+
+    // Fluid interior micro-drift: gives the flat center living poured-glass depth without distorting text.
+    float2 normLocal = lp / max(b, float2(1.0, 1.0));
+    float2 innerDrift = -normLocal * (1.8 * scale * t) * g_screen.zw;
+    float2 uvInner = clamp(uvBase + innerDrift, 0.001, 0.999);
 
     // Sample crisp live desktop (texA) + silky half-res frosted blur (texB).
     float3 sharpCol = float3(
@@ -225,32 +245,45 @@ float4 ps_liquid(VSOut i) : SV_Target {
         texA.SampleLevel(sampLin, uvG, 0).g,
         texA.SampleLevel(sampLin, uvB, 0).b
     );
-    float3 blurCol = float3(
-        texB.SampleLevel(sampLin, uvR, 0).r,
-        texB.SampleLevel(sampLin, uvG, 0).g,
-        texB.SampleLevel(sampLin, uvB, 0).b
+    float3 blurCol = lerp(
+        float3(
+            texB.SampleLevel(sampLin, uvR, 0).r,
+            texB.SampleLevel(sampLin, uvG, 0).g,
+            texB.SampleLevel(sampLin, uvB, 0).b
+        ),
+        texB.SampleLevel(sampLin, uvInner, 0).rgb,
+        t * 0.65
     );
 
-    // Signature iOS 26 optics: bent crisp refraction right inside the curved rim,
-    // silky liquid frost in the interior so text and icons stay razor-legible.
-    float frost = lerp(0.18, 0.88, smoothstep(0.0, 0.58, t));
-    // Slight extra clarity inside small pills so icons/wallpaper really dance across corners.
-    float pillClear = saturate(1.0 - minHalf / (90.0 * scale));
-    frost *= lerp(1.0, 0.72, pillClear);
+    // Balanced iOS liquid optics: crisp curved rim flowing into clearer, richer interior glass.
+    float frost = lerp(0.10, 0.70, smoothstep(0.08, 0.88, t));
+    float pillClear = saturate(1.0 - minHalf / (92.0 * scale));
+    frost *= lerp(1.0, 0.64, pillClear);
     float3 col = lerp(sharpCol, blurCol, frost);
 
-    // Optical vibrancy boost matching our dark/light liquid glass palette.
-    float sat = lerp(1.62, 1.56, dark);
+    // Vibrant liquid-glass color lift so colors stay rich inside both dark and light glass.
+    float sat = lerp(1.66, 1.58, dark);
     col = boostSat(col, sat);
 
-    // Physical Fresnel rim caustic: bright specular catch along top-left & subtle opposite bounce.
+    // Soft interior dome lighting: gentle diagonal specular wash across the whole glass body.
+    float diag = saturate(0.5 - (normLocal.x * 0.36 + normLocal.y * 0.56));
+    float bodySheen = diag * t * lerp(0.12, 0.055, dark);
+    col = saturate(col + bodySheen.xxx);
+
+    // Dual-layer Fresnel liquid caustic: soft curved catch + whisper-thin outer edge glint.
     float2 lightDir = normalize(float2(-0.62, -0.78));
     float ndl = dot(n, lightDir);
-    float fresnel = pow(edge, 2.8);
-    float rimCatch = fresnel * (0.38 + 0.62 * saturate(ndl * 0.85 + 0.25));
-    float rimBounce = fresnel * saturate(-ndl) * 0.34;
-    float caustic = (rimCatch + rimBounce) * lerp(0.28, 0.20, dark);
+    float fresnelBroad = pow(edge, 2.8);
+    float fresnelSharp = pow(edge, 6.0);
+    float rimCatch = fresnelBroad * (0.34 + 0.66 * saturate(ndl * 0.85 + 0.25));
+    float rimBounce = fresnelBroad * saturate(-ndl) * (0.36 + 0.20 * corner);
+    float sharpEdge = fresnelSharp * (0.45 + 0.55 * abs(ndl)) * (0.85 + 0.25 * corner);
+    float caustic = (rimCatch + rimBounce) * lerp(0.26, 0.18, dark) + sharpEdge * lerp(0.36, 0.24, dark);
     col = saturate(col + caustic.xxx);
+
+    // Subtle cool inner meniscus tint along the curved bevel for poured-glass volume.
+    float3 meniscusTint = lerp(float3(0.96, 0.985, 1.0), float3(0.86, 0.93, 1.0), dark);
+    col = lerp(col, col * meniscusTint + 0.022 * meniscusTint, fresnelBroad * 0.20 * (0.6 + 0.4 * corner));
 
     // Whisper-soft 1-LSB dither kills 8-bit gradient banding completely.
     col += (ign(px) - 0.5) / 255.0;
@@ -449,6 +482,11 @@ impl GpuPipeline {
             let mut res: Option<IDXGIResource> = None;
             match dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
                 Ok(()) => {
+                    // Skip cursor-only DXGI wake-ups (zero desktop pixel change — huge CPU/GPU/battery win).
+                    if self.has_frame && info.LastPresentTime == 0 && info.AccumulatedFrames == 0 {
+                        let _ = dup.ReleaseFrame();
+                        return false;
+                    }
                     let copied = if let Some(r) = res {
                         if let Ok(tex) = r.cast::<ID3D11Texture2D>() {
                             let mut d = D3D11_TEXTURE2D_DESC::default();
@@ -528,12 +566,21 @@ impl GpuPipeline {
                 params: [count as f32, scale, if dark { 1.0 } else { 0.0 }, strength],
                 ..Default::default()
             };
+            let mut min_x = f32::MAX;
+            let mut min_y = f32::MAX;
+            let mut max_x = f32::MIN;
+            let mut max_y = f32::MIN;
             for (i, s) in shapes.iter().take(count).enumerate() {
                 let hx = s.w * 0.5;
                 let hy = s.h * 0.5;
                 cb.rects[i] = [s.x + hx, s.y + hy, hx, hy];
                 cb.meta[i] = [s.r, 1.0, 0.0, 0.0];
+                min_x = min_x.min(s.x - 3.0);
+                min_y = min_y.min(s.y - 3.0);
+                max_x = max_x.max(s.x + s.w + 3.0);
+                max_y = max_y.max(s.y + s.h + 3.0);
             }
+            cb.bbox = if count > 0 { [min_x, min_y, max_x, max_y] } else { [0.0, 0.0, -1.0, -1.0] };
             self.ctx.UpdateSubresource(&self.cb_liquid, 0, None, &cb as *const _ as *const c_void, 0, 0);
 
             self.set_vp(self.w, self.h);
@@ -750,13 +797,16 @@ fn gpu_loop(mut boxed: SendBox<GpuPipeline>, shared: Arc<Shared>) {
     // Give DWM one compose frame to apply WDA_EXCLUDEFROMCAPTURE before frame #1.
     thread::sleep(Duration::from_millis(24));
     let mut blur_ready = false;
+    let mut local_shapes = Vec::with_capacity(MAX_SHAPES);
+    let mut last_frame = Instant::now() - Duration::from_secs(1);
+    let mut pending_blur = false;
     loop {
-        let (shapes, scale, dark, strength, paused, dirty, animating) = {
+        let (scale, dark, strength, paused, dirty, animating) = {
             let mut st = match shared.mu.lock() {
                 Ok(g) => g,
                 Err(_) => break,
             };
-            while !st.stop && st.paused {
+            while !st.stop && (st.paused || st.shapes.is_empty()) {
                 let Ok(g) = shared.cv.wait(st) else { return };
                 st = g;
             }
@@ -765,24 +815,37 @@ fn gpu_loop(mut boxed: SendBox<GpuPipeline>, shared: Arc<Shared>) {
             }
             let d = st.dirty;
             st.dirty = false;
-            (st.shapes.clone(), st.scale, st.dark, st.strength, st.paused, d, Instant::now() < st.animating_until)
+            local_shapes.clear();
+            local_shapes.extend_from_slice(&st.shapes);
+            (st.scale, st.dark, st.strength, st.paused, d, Instant::now() < st.animating_until)
         };
-        if paused {
+        if paused || local_shapes.is_empty() {
             continue;
         }
         // Keep textures alive (compiler check).
         let _ = (&pipe.blur_a_tex, &pipe.blur_b_tex);
 
-        // When animating or right after shape change, never block waiting on desktop updates.
-        let timeout = if animating || dirty || !pipe.has_frame { 4 } else { 100 };
-        let got_frame = pipe.acquire(timeout);
+        // Adaptive frame pacing: silky ~120 Hz during active animations, gentle ~30 Hz for idle updates.
+        let min_gap = if animating { Duration::from_millis(8) } else { Duration::from_millis(32) };
+        let since = last_frame.elapsed();
+        if !dirty && since < min_gap {
+            thread::sleep((min_gap - since).min(Duration::from_millis(24)));
+        }
 
+        // Sleep deeply when static; wake immediately on shape morphs/animations.
+        let timeout = if animating || dirty || !pipe.has_frame { 4 } else { 250 };
+        let got_frame = pipe.acquire(timeout);
         if got_frame && pipe.has_frame {
+            pending_blur = true;
+        }
+        if pending_blur && pipe.has_frame {
             pipe.run_blur();
             blur_ready = true;
+            pending_blur = false;
         }
-        if blur_ready && (got_frame || dirty) && !shapes.is_empty() {
-            pipe.render_liquid(&shapes, scale, dark, strength);
+        if blur_ready && (got_frame || dirty) {
+            pipe.render_liquid(&local_shapes, scale, dark, strength);
+            last_frame = Instant::now();
         } else if pipe.dup.is_none() {
             // Back off gently when duplication isn't available (lock screen, UAC, mode switch).
             thread::sleep(Duration::from_millis(250));

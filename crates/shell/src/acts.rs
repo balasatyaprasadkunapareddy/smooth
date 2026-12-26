@@ -22,6 +22,7 @@ pub struct At {
     pub from: Rect,
     pub x: f32,
     pub y: f32,
+    pub anim: Option<crate::ui::ToggleAnim>,
 }
 
 impl App {
@@ -39,7 +40,7 @@ impl App {
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
             }
-            Act::Open(What::Quick(q @ (Quick::Wifi | Quick::Bluetooth | Quick::Sound))) if self.panel() == Some(&What::Quick(Quick::Main)) => {
+            Act::Open(What::Quick(q @ (Quick::Wifi | Quick::Bluetooth | Quick::Sound | Quick::Media))) if self.panel() == Some(&What::Quick(Quick::Main)) => {
                 match q {
                     Quick::Wifi | Quick::Bluetooth => {
                         self.st.net.scanning = true;
@@ -51,7 +52,7 @@ impl App {
                     }
                     _ => {}
                 }
-                self.open_menu(What::Quick(q), at.monitor, at.from.cx(), at.from.y);
+                self.open_menu(What::Quick(q), at.monitor, at.from.cx(), at.from.cy());
             }
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
@@ -158,7 +159,10 @@ impl App {
                 let _ = self.to.media.send(c);
             }
             Act::Timer(s) => self.timer(s, false),
-            Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),
+            Act::Focus => {
+                self.pulse_toggle(at, true, smooth_core::color::rgb(0x0a84ff));
+                self.timer(self.st.cfg.home.focus_minutes * 60, true);
+            }
             Act::TimerPause => {
                 if let Some(t) = &mut self.st.timer {
                     match t.paused.take() {
@@ -170,6 +174,7 @@ impl App {
                 self.dirty |= topic::TIMER;
             }
             Act::TimerStop => {
+                self.pulse_toggle(at, false, self.st.pal.dim);
                 self.st.timer = None;
                 self.cancel(Tick::Second);
                 self.dirty |= topic::TIMER;
@@ -279,16 +284,19 @@ impl App {
             }
 
             Act::Wifi(on) => {
+                self.pulse_toggle(at, on, if on { smooth_core::color::rgb(0x0a84ff) } else { self.st.pal.dim });
                 self.st.net.wifi = Some(on);
                 let _ = self.to.net.send(net::Cmd::WifiPower(on));
                 self.dirty |= topic::NET;
             }
             Act::Bluetooth(on) => {
+                self.pulse_toggle(at, on, if on { smooth_core::color::rgb(0x0a84ff) } else { self.st.pal.dim });
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
             }
             Act::Airplane(on) => {
+                self.pulse_toggle(at, on, if on { smooth_core::color::rgb(0x34c759) } else { self.st.pal.dim });
                 self.st.net.airplane = on;
                 self.st.net.wifi = self.st.net.wifi.map(|_| !on);
                 self.st.net.bluetooth = self.st.net.bluetooth.map(|_| !on);
@@ -310,8 +318,14 @@ impl App {
                 }
             }),
             Act::QuickPage(p) => {
+                let dir = if p > self.st.quick_page { 1.0 } else if p < self.st.quick_page { -1.0 } else { 0.0 };
                 self.st.quick_page = p;
                 self.dirty |= topic::VIEW;
+                if dir != 0.0 {
+                    if let Some(s) = self.screens.iter().find(|s| s.m.id == at.monitor) {
+                        s.slide_quick(self.motion, dir);
+                    }
+                }
             }
             Act::ScanNet => {
                 self.st.net.scanning = true;
@@ -348,6 +362,8 @@ impl App {
             }
             Act::Mute => {
                 self.st.sound.muted ^= true;
+                let active = !self.st.sound.muted;
+                self.pulse_toggle(at, active, if active { smooth_core::color::Color::WHITE } else { self.st.pal.dim });
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
                 self.dirty |= topic::SOUND | topic::PILL;
             }
@@ -359,6 +375,8 @@ impl App {
                 self.dirty |= topic::SOUND;
             }
             Act::Mode(m) => {
+                let on = m == power::Mode::Efficiency;
+                self.pulse_toggle(at, on, if on { smooth_core::color::rgb(0x34c759) } else { self.st.pal.accent });
                 power::set_mode(m);
                 self.st.mode = power::mode();
                 self.dirty |= topic::POWER;
@@ -415,7 +433,15 @@ impl App {
                 self.set_field(None);
                 self.set(|c| c.weather.town = Some(t));
             }
-            Act::Set(f) => self.set(|c| f(c)),
+            Act::Set(f) => {
+                let anim = at.anim;
+                if let Some(a) = anim {
+                    self.pulse_toggle(at, a.on, a.col);
+                } else if matches!(at.slot, Slot::Bar(smooth_core::config::Island::Status)) && at.from.w > 20.0 {
+                    self.pulse(at, smooth_core::color::Color::WHITE);
+                }
+                self.set(|c| f(c));
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -459,6 +485,24 @@ impl App {
         }
     }
 
+    fn pulse(&mut self, at: At, col: smooth_core::color::Color) {
+        if at.from.w <= 1.0 || at.from.h <= 1.0 {
+            return;
+        }
+        if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == at.monitor) {
+            s.pulse(self.motion, at.from, col);
+        }
+    }
+    fn pulse_toggle(&mut self, at: At, on: bool, fallback_col: smooth_core::color::Color) {
+        if let Some(mut anim) = at.anim {
+            anim.on = on;
+            if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == at.monitor) {
+                s.animate_toggle(&self.st, self.motion, anim);
+            }
+        } else {
+            self.pulse(at, fallback_col);
+        }
+    }
     fn windows_of(&self, id: &str, monitor: isize) -> Vec<isize> {
         self.st.windows_on(id, monitor).iter().map(|w| w.hwnd).collect()
     }

@@ -32,6 +32,8 @@ pub enum Ev {
     /// The mouse was taken away in the middle of a drag.
     Lost,
     Wheel(isize, i32, i32, i32),
+    /// Two-finger horizontal touchpad swipe or horizontal wheel tilt.
+    HWheel(isize, i32, i32, i32),
     Key(u16),
     Char(char),
     Active(isize, bool),
@@ -155,6 +157,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let mut p = POINT { x, y };
                 let _ = ScreenToClient(h, &mut p);
                 push(Ev::Wheel(me, (w.0 >> 16) as i16 as i32, p.x, p.y));
+            }
+            // WM_MOUSEHWHEEL (two-finger horizontal touchpad swipe / horizontal wheel)
+            0x020E => {
+                let mut p = POINT { x, y };
+                let _ = ScreenToClient(h, &mut p);
+                push(Ev::HWheel(me, (w.0 >> 16) as i16 as i32, p.x, p.y));
+                return LRESULT(0);
             }
             WM_SETCURSOR => {
                 if let Ok(c) = LoadCursorW(None, if TEXT_CURSOR.get() { IDC_IBEAM } else { IDC_ARROW }) {

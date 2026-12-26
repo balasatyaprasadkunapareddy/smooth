@@ -175,6 +175,10 @@ pub struct App {
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
+    /// Accumulated horizontal scroll delta for two-finger touchpad page slides.
+    pub hturned: i32,
+    /// Cooldown timestamp so touchpad inertia never skips multiple Quick Settings pages.
+    pub quick_flip_at: Option<Instant>,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -282,6 +286,8 @@ impl App {
             last: (0, 0),
             switch_cursor: None,
             turned: 0,
+            hturned: 0,
+            quick_flip_at: None,
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,

@@ -73,6 +73,7 @@ impl App {
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
             Ev::Wheel(h, d, x, y) => self.wheel(h, d, x, y),
+            Ev::HWheel(h, d, x, y) => self.hwheel(h, d, x, y),
             Ev::Key(k) => self.key_down(k),
             Ev::Char(c) => self.typed(c),
             _ => {}
@@ -126,6 +127,17 @@ impl App {
                     return;
                 }
                 match (slot, drag.clone()) {
+                    (Slot::Bar(Island::Status), None)
+                        if far >= 36.0
+                            && (x - px).abs() > (y - py).abs() * 1.35
+                            && self.screens[n].surface(Slot::Bar(Island::Status)).is_some_and(|s| matches!(s.what, What::Quick(Quick::Main)) && *px >= s.rect.x + 362.0) =>
+                    {
+                        let dir = if x < *px { 1.0 } else { -1.0 };
+                        let place = *place;
+                        self.feel(n, *slot, place, None);
+                        self.grab = Grab::None;
+                        self.flip_quick_page(n, dir);
+                    }
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
                         let place = *place;
                         self.hide_tip();
@@ -436,7 +448,11 @@ impl App {
                 if hit != Some((slot, Some(place))) || spot.label != label {
                     return;
                 }
-                let at = At { monitor, slot, from, x, y };
+                let anim = spot.anim.map(|mut a| {
+                    a.orb = a.orb.offset(from.x - spot.r.x, from.y - spot.r.y);
+                    a
+                });
+                let at = At { monitor, slot, from, x, y, anim };
                 match button {
                     Button::Left => self.act(spot.act, at),
                     Button::Right => {
@@ -616,6 +632,46 @@ impl App {
         }
     }
 
+    /// Flip Control Center pages smoothly with cooldown debounce so touchpad inertia flips once.
+    fn flip_quick_page(&mut self, n: usize, dir: f32) -> bool {
+        if self.quick_flip_at.is_some_and(|t| t.elapsed() < Duration::from_millis(320)) {
+            return false;
+        }
+        let total = crate::views::quick::page_count(&self.st);
+        if total <= 1 {
+            return false;
+        }
+        let cur = self.st.quick_page as usize % total;
+        let next = if dir > 0.0 { (cur + 1) % total } else { (cur + total - 1) % total };
+        self.st.quick_page = next as u8;
+        self.dirty |= topic::VIEW;
+        self.quick_flip_at = Some(Instant::now());
+        self.hturned = 0;
+        self.turned = 0;
+        self.screens[n].slide_quick(self.motion, dir);
+        true
+    }
+    /// Two-finger horizontal touchpad swipe on Control Center (`WM_MOUSEHWHEEL`).
+    fn hwheel(&mut self, h: isize, delta: i32, x: i32, y: i32) {
+        let Some(n) = self.index(h) else { return };
+        let (x, y) = self.screens[n].point(x, y);
+        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        if !matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Quick(Quick::Main))) {
+            return;
+        }
+        if self.quick_flip_at.is_some_and(|t| t.elapsed() < Duration::from_millis(320)) {
+            self.hturned = 0;
+            return;
+        }
+        if (self.hturned > 0 && delta < 0) || (self.hturned < 0 && delta > 0) {
+            self.hturned = 0;
+        }
+        self.hturned += delta;
+        if self.hturned.abs() >= 96 {
+            let dir = if self.hturned > 0 { 1.0 } else { -1.0 };
+            self.flip_quick_page(n, dir);
+        }
+    }
     fn wheel(&mut self, h: isize, delta: i32, x: i32, y: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].point(x, y);
@@ -647,6 +703,22 @@ impl App {
             if steps != 0 {
                 self.turned -= steps * 60;
                 self.volume(steps);
+            }
+            return;
+        }
+        // Two-finger vertical scroll / mouse wheel on Control Center flips smoothly between pages.
+        if matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Quick(Quick::Main))) {
+            if self.quick_flip_at.is_some_and(|t| t.elapsed() < Duration::from_millis(320)) {
+                self.turned = 0;
+                return;
+            }
+            if (self.turned > 0 && delta < 0) || (self.turned < 0 && delta > 0) {
+                self.turned = 0;
+            }
+            self.turned += delta;
+            if self.turned.abs() >= 100 {
+                let dir = if self.turned < 0 { 1.0 } else { -1.0 };
+                self.flip_quick_page(n, dir);
             }
             return;
         }
@@ -844,7 +916,7 @@ impl App {
     pub fn keyboard(&self) -> At {
         let monitor = self.shown.panel.as_ref().map_or(self.st.monitor, |p| p.monitor);
         let r = self.screens.iter().find(|s| s.m.id == monitor).and_then(|s| s.island(Island::Pill)).unwrap_or_default();
-        At { monitor, slot: Slot::Pop, from: r, x: r.cx(), y: r.y }
+        At { monitor, slot: Slot::Pop, from: r, x: r.cx(), y: r.y, anim: None }
     }
     /// The surface that has the keyboard.
     pub fn front(&self) -> Option<(usize, Slot)> {
@@ -936,7 +1008,7 @@ impl App {
         // Shift+F10 opens the normal menu, never the Shift+right click action (End task).
         let act = if menu { s.alt } else { s.act };
         let (x, y) = if matches!(act, Act::Tray(_) | Act::TrayMenu(_)) { r.center_point() } else { (r.x, r.bottom()) };
-        self.act(act, At { monitor: self.screens[n].m.id, slot, from: r, x, y });
+        self.act(act, At { monitor: self.screens[n].m.id, slot, from: r, x, y, anim: None });
     }
     /// Arrow keys on a slider change it.
     fn nudge(&mut self, by: f32) -> bool {
@@ -1201,7 +1273,7 @@ impl App {
                 self.dirty |= topic::EDIT;
                 self.edited(*f);
             }
-            _ => self.act(s.act, At { monitor: self.screens[n].m.id, slot, from: r, x: r.x, y: r.bottom() }),
+            _ => self.act(s.act, At { monitor: self.screens[n].m.id, slot, from: r, x: r.x, y: r.bottom(), anim: None }),
         }
     }
 

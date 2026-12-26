@@ -207,6 +207,7 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    #[allow(dead_code)]
     Mixer,
     Mute,
     MuteApp(String, bool),

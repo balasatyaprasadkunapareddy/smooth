@@ -82,6 +82,12 @@ fn brightness_never_controls_a_different_screen() {
     st.screens.push(smooth_platform::power::Screen { monitor: 1, level: 0.3 });
     assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
 }
+pub fn page_count(st: &State) -> usize {
+    let tiles = enabled_tiles(st);
+    let tile_pages = tiles.len().div_ceil(PAGE_TILES).max(1);
+    let has_tray = !tray(st).is_empty();
+    tile_pages + has_tray as usize
+}
 fn enabled_tiles(st: &State) -> Vec<String> {
     let mut v: Vec<String> = st
         .cfg
@@ -156,30 +162,46 @@ fn head_popup(ui: &mut Ui, a: &mut Rect, title: &str, refresh: Option<Act>, swit
     ui.text(title, h, 15.0, 600, ui.c.text);
 }
 
-/// Subtle frosted liquid-glass surface fill used on Control Center capsules, orbs, and cards.
+/// Liquid-glass surface fill used on Control Center capsules, orbs, and cards (specular dome + rim depth).
 fn glass_fill(ui: &mut Ui, r: Rect, q: f32) {
     let c = ui.c;
     if c.dark {
         ui.p.fill_gradient(
             r,
             q,
-            &[(0.0, Color::WHITE.alpha(0.085)), (1.0, Color::WHITE.alpha(0.045))],
+            &[
+                (0.0, Color::WHITE.alpha(0.135)),
+                (0.42, Color::WHITE.alpha(0.068)),
+                (1.0, Color::WHITE.alpha(0.038)),
+            ],
             false,
         );
+        ui.p.stroke(r, q, 1.0, Color::WHITE.alpha(0.17));
+        if r.w > 4.0 && r.h > 4.0 {
+            ui.p.stroke(r.inset(1.0, 1.0), (q - 1.0).max(0.0), 0.75, Color::WHITE.alpha(0.065));
+        }
     } else {
         ui.p.fill_gradient(
             r,
             q,
-            &[(0.0, Color::WHITE.alpha(0.46)), (1.0, Color::WHITE.alpha(0.22))],
+            &[
+                (0.0, Color::WHITE.alpha(0.56)),
+                (0.48, Color::WHITE.alpha(0.30)),
+                (1.0, Color::WHITE.alpha(0.18)),
+            ],
             false,
         );
+        ui.p.stroke(r, q, 1.0, Color::WHITE.alpha(0.58));
+        if r.w > 4.0 && r.h > 4.0 {
+            ui.p.stroke(r.inset(1.0, 1.0), (q - 1.0).max(0.0), 0.75, Color::BLACK.alpha(0.04));
+        }
     }
-    ui.p.stroke(r, q, 1.0, c.card_rim());
 }
 
-/// Wide full-pill connectivity capsule (circle icon lights up ONLY when actually ON).
+/// Wide full-pill connectivity capsule: left circular orb toggles ON/OFF directly,
+/// right text area opens the side-by-side floating Liquid Glass pop-up (right-click also toggles).
 #[allow(clippy::too_many_arguments)]
-fn wide_pill(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: Option<&str>, on: bool, orb_tint: Option<Color>, open: Act, toggle: Option<Act>) {
+fn wide_pill(ui: &mut Ui, r: Rect, glyph: char, on_glyph: char, title: &str, sub: Option<&str>, on: bool, orb_tint: Option<Color>, open: Act, toggle: Option<Act>) {
     let c = ui.c;
     let q = r.h / 2.0;
     glass_fill(ui, r, q);
@@ -196,9 +218,17 @@ fn wide_pill(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: Option<&str>, 
     } else {
         (Color::BLACK.alpha(0.10), c.text)
     };
-    ui.p.circle(circ.cx(), circ.cy(), 22.0, orb_fill);
     if on {
-        ui.p.stroke(circ, 22.0, 1.0, Color::WHITE.alpha(if c.dark { 0.22 } else { 0.48 }));
+        ui.p.circle(circ.cx(), circ.cy(), 22.0, orb_fill);
+        ui.p.stroke(circ, 22.0, 1.0, Color::WHITE.alpha(if c.dark { 0.30 } else { 0.56 }));
+    } else {
+        let stops = if c.dark {
+            [(0.0, Color::WHITE.alpha(0.18)), (1.0, Color::WHITE.alpha(0.08))]
+        } else {
+            [(0.0, Color::BLACK.alpha(0.07)), (1.0, Color::BLACK.alpha(0.13))]
+        };
+        ui.p.fill_gradient(circ, 22.0, &stops, false);
+        ui.p.stroke(circ, 22.0, 0.75, Color::WHITE.alpha(if c.dark { 0.14 } else { 0.32 }));
     }
     ui.p.icon(glyph, circ, 18.0, orb_ink);
     a.cut_left(10.0);
@@ -209,32 +239,50 @@ fn wide_pill(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: Option<&str>, 
     } else {
         ui.text(title, a, 13.5, 600, c.text);
     }
-    let s = ui.spot(r, title, q, open);
+    let pop_col = orb_tint.unwrap_or(if c.dark { INK_DARK } else { c.accent });
+    let anim = Some(ToggleAnim { orb: circ, glyph: if !on { on_glyph } else { glyph }, size: 18.0, col: pop_col, on: !on });
+    // Non-overlapping hit-zones split cleanly in the gap between the circular orb and the label.
+    let split = 58.0;
+    let orb_hit = rect(r.x, r.y, split, r.h);
+    let body_hit = rect(r.x + split, r.y, (r.w - split).max(1.0), r.h);
+    let orb_act = toggle.clone().unwrap_or_else(|| open.clone());
+    let os = ui.spot(orb_hit, title, 26.0, orb_act);
+    os.alt = open.clone();
+    os.role = Role::Toggle(on);
+    os.glow = None;
+    os.anim = anim;
+    let bs = ui.spot(body_hit, title, 20.0, open);
+    bs.glow = None;
     if let Some(t) = toggle {
-        s.alt = t;
+        bs.alt = t;
+        bs.anim = anim;
     }
 }
 
-/// Thick horizontal capsule slider matching reference (silk-white fill + dark glyph left).
+/// Thick horizontal capsule slider matching reference (liquid track + silk-white fill + dark glyph left).
 fn pill_slider(ui: &mut Ui, r: Rect, value: f32, glyph: char, label: &str, slide: Slide) {
     let c = ui.c;
     let v = value.clamp(0.0, 1.0);
     let q = r.h / 2.0;
-    let track_bg = if c.dark { Color::WHITE.alpha(0.18) } else { Color::BLACK.alpha(0.14) };
-    ui.p.fill(r, q, track_bg);
-    ui.p.stroke(r, q, 1.0, c.card_rim());
+    let track_stops = if c.dark {
+        [(0.0, Color::WHITE.alpha(0.14)), (1.0, Color::WHITE.alpha(0.20))]
+    } else {
+        [(0.0, Color::BLACK.alpha(0.11)), (1.0, Color::BLACK.alpha(0.16))]
+    };
+    ui.p.fill_gradient(r, q, &track_stops, false);
+    ui.p.stroke(r, q, 1.0, Color::WHITE.alpha(if c.dark { 0.16 } else { 0.45 }));
     let fw = (r.h + (r.w - r.h) * v).clamp(r.h, r.w);
     let fill_r = rect(r.x, r.y, fw, r.h);
     ui.p.fill_gradient(
         fill_r,
         q,
         &[
-            (0.0, Color::WHITE.alpha(if c.dark { 0.80 } else { 0.88 })),
-            (1.0, Color::WHITE.alpha(if c.dark { 0.94 } else { 0.99 })),
+            (0.0, Color::WHITE.alpha(if c.dark { 0.84 } else { 0.90 })),
+            (1.0, Color::WHITE.alpha(if c.dark { 0.96 } else { 1.0 })),
         ],
         true,
     );
-    ui.p.stroke(fill_r, q, 0.75, Color::WHITE.alpha(if c.dark { 0.30 } else { 0.55 }));
+    ui.p.stroke(fill_r, q, 0.9, Color::WHITE.alpha(if c.dark { 0.36 } else { 0.65 }));
     ui.p.icon(glyph, rect(r.x, r.y, r.h, r.h), 19.0, INK_DARK);
     let s = ui.spot(r, label, q, Act::Slide(slide));
     s.role = Role::Slider;
@@ -274,11 +322,11 @@ fn mini_media(ui: &mut Ui, r: Rect) {
     let out_b = top.cut_right(26.0).center(26.0, 26.0);
     ui.p.icon(g::HEADPHONES, out_b, 15.5, c.text);
     if let Some(t) = &st.track {
-        ui.spot(r, &format!("{} – {}", t.title, t.artist), 24.0, Act::Open(What::Quick(Quick::Media)));
+        ui.spot(r, &format!("{} – {}", t.title, t.artist), 24.0, Act::Open(What::Quick(Quick::Media))).glow = None;
     } else {
-        ui.spot(r, tr("Now playing"), 24.0, Act::Open(What::Quick(Quick::Media)));
+        ui.spot(r, tr("Now playing"), 24.0, Act::Open(What::Quick(Quick::Media))).glow = None;
     }
-    ui.spot(out_b, tr("Sound"), 13.0, Act::Open(What::Quick(Quick::Sound)));
+    ui.spot(out_b, tr("Sound"), 13.0, Act::Open(What::Quick(Quick::Sound))).glow = None;
 
     a.cut_top(6.0);
     if let Some(t) = &st.track {
@@ -297,13 +345,13 @@ fn mini_media(ui: &mut Ui, r: Rect) {
     let can_next = st.track.as_ref().is_some_and(|t| t.can_next);
     ui.p.icon(g::PREV, p, 14.5, if can_prev { c.text } else { c.faint });
     if can_prev {
-        ui.spot(p, tr("Previous"), 13.0, Act::Media(Cmd::Prev));
+        ui.spot(p, tr("Previous"), 13.0, Act::Media(Cmd::Prev)).glow = None;
     }
     ui.p.icon(if playing { g::PAUSE } else { g::PLAY }, k, 17.0, c.text);
-    ui.spot(k, if playing { tr("Pause") } else { tr("Play") }, 13.0, Act::Media(Cmd::Toggle));
+    ui.spot(k, if playing { tr("Pause") } else { tr("Play") }, 13.0, Act::Media(Cmd::Toggle)).glow = None;
     ui.p.icon(g::NEXT, n, 14.5, if can_next { c.text } else { c.faint });
     if can_next {
-        ui.spot(n, tr("Next"), 13.0, Act::Media(Cmd::Next));
+        ui.spot(n, tr("Next"), 13.0, Act::Media(Cmd::Next)).glow = None;
     }
 }
 
@@ -335,7 +383,7 @@ fn devices_tile(ui: &mut Ui, r: Rect) {
     dr.cut_left(7.0);
     ui.text(&disp_sub, rect(dr.x, dr.y + 1.0, dr.w, 16.0), 11.4, 600, c.text);
     ui.text(tr("Connected"), rect(dr.x, dr.y + 16.0, dr.w, 14.0), 10.2, 400, c.dim);
-    ui.spot(disp_r, tr("Display"), 10.0, Act::Url("ms-settings:display".into()));
+    ui.spot(disp_r, tr("Display"), 10.0, Act::Url("ms-settings:display".into())).glow = None;
 
     a.cut_top(4.0);
 
@@ -354,18 +402,25 @@ fn devices_tile(ui: &mut Ui, r: Rect) {
     or.cut_left(7.0);
     ui.text(dev_name, rect(or.x, or.y + 1.0, or.w, 16.0), 11.4, 600, c.text);
     ui.text(&dev_sub, rect(or.x, or.y + 16.0, or.w, 14.0), 10.2, 400, c.dim);
-    ui.spot(out_r, tr("Devices"), 10.0, dev_act);
+    ui.spot(out_r, tr("Devices"), 10.0, dev_act).glow = None;
 }
 
 /// Circular orb tile — lights up white ONLY when its real Windows state is ON.
 #[allow(clippy::too_many_arguments)]
-fn matrix_orb(ui: &mut Ui, r: Rect, glyph: char, label: &str, on_color: Option<Color>, act: Act, alt: Act) {
+fn matrix_orb(ui: &mut Ui, r: Rect, glyph: char, label: &str, on_color: Option<Color>, pop_col: Option<Color>, act: Act, alt: Act) {
     let c = ui.c;
     let circ = rect(r.cx() - 28.0, r.y + 1.0, 56.0, 56.0);
     let lit = on_color.is_some();
     if let Some(icon_col) = on_color {
-        ui.p.circle(circ.cx(), circ.cy(), 28.0, Color::WHITE.alpha(if c.dark { 0.96 } else { 0.98 }));
-        ui.p.stroke(circ, 28.0, 1.0, Color::WHITE.alpha(if c.dark { 0.25 } else { 0.55 }));
+        ui.p.radial_glow(
+            circ.cx(),
+            circ.cy(),
+            34.0,
+            34.0,
+            &[(0.0, Color::WHITE.alpha(if c.dark { 0.22 } else { 0.32 })), (1.0, Color::WHITE.alpha(0.0))],
+        );
+        ui.p.circle(circ.cx(), circ.cy(), 28.0, Color::WHITE.alpha(if c.dark { 0.96 } else { 0.99 }));
+        ui.p.stroke(circ, 28.0, 1.0, Color::WHITE.alpha(if c.dark { 0.34 } else { 0.65 }));
         ui.p.icon(glyph, circ, 21.0, icon_col);
     } else {
         glass_fill(ui, circ, 28.0);
@@ -385,6 +440,10 @@ fn matrix_orb(ui: &mut Ui, r: Rect, glyph: char, label: &str, on_color: Option<C
     );
     let s = ui.spot(r, label, 24.0, act);
     s.alt = alt;
+    s.glow = None;
+    if let Some(col) = pop_col {
+        s.anim = Some(ToggleAnim { orb: circ, glyph, size: 21.0, col, on: !lit });
+    }
 }
 
 /// Exact iOS-style full Now Playing Spotify panel with soft feathered playhead glow & white Play/Pause orb.
@@ -507,9 +566,9 @@ fn full_media(ui: &mut Ui, a: Rect) {
     s.value = v;
 }
 
-/// Returns `(glyph, localized_label, active_icon_color_when_actually_ON, click_action)`.
+/// Returns `(glyph, localized_label, active_icon_color_when_actually_ON, toggle_pop_color, click_action)`.
 /// Action/shortcut tiles ALWAYS return `None` for `active_icon_color` so nothing fakes being ON.
-fn tile_spec(st: &State, id: &str) -> Option<(char, String, Option<Color>, Act)> {
+fn tile_spec(st: &State, id: &str) -> Option<(char, String, Option<Color>, Option<Color>, Act)> {
     let dark = st.pal.dark;
     let focus = st.timer.as_ref().is_some_and(|t| t.focus);
     let eco = st.mode == Some(Mode::Efficiency) || st.battery.is_some_and(|b| b.saver);
@@ -519,43 +578,48 @@ fn tile_spec(st: &State, id: &str) -> Option<(char, String, Option<Color>, Act)>
             g::AIRPLANE,
             tr("Airplane mode").into(),
             st.net.airplane.then_some(IOS_GREEN),
+            Some(IOS_GREEN),
             Act::Airplane(!st.net.airplane),
         ),
         "theme" => (
             g::CONTRAST,
             tr("Dark mode").into(),
             dark.then_some(INK_DARK),
+            Some(INK_DARK),
             Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark })),
         ),
         "quiet" => (
             g::MOON,
             tr("Do Not Disturb").into(),
             dnd.then_some(INK_DARK),
+            Some(INK_DARK),
             Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true)),
         ),
         "focus" => (
             g::FOCUS,
             tr("Focus").into(),
             focus.then_some(IOS_BLUE),
+            Some(IOS_BLUE),
             if focus { Act::TimerStop } else { Act::Focus },
         ),
         "eco" => (
             g::LEAF,
             tr("Power saving").into(),
             eco.then_some(IOS_GREEN),
+            Some(IOS_GREEN),
             Act::Mode(if eco { Mode::Balanced } else { Mode::Efficiency }),
         ),
-        "screenshot" => (g::PICTURE, tr("Screenshot").into(), None, Act::Url("ms-screenclip:".into())),
-        "picker" => (g::PICKER, tr("Colour picker").into(), None, Act::ColorPicker),
-        "night" => (g::NIGHT, tr("Night light").into(), st.night_light_on.then_some(IOS_AMBER), Act::Url("ms-settings:nightlight".into())),
-        "cast" => (g::CAST, tr("Cast").into(), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
-        "location" => (g::PLACE, tr("Location").into(), st.location_on.then_some(IOS_BLUE), Act::Url("ms-settings:privacy-location".into())),
-        "lock" => (g::LOCK, tr("Lock").into(), None, Act::Session(Session::Lock)),
-        "taskmgr" => (g::SPEED, tr("Task Manager").into(), None, Act::Url("taskmgr.exe".into())),
-        "access" => (g::ACCESS, tr("Accessibility").into(), None, Act::Url("ms-settings:easeofaccess".into())),
-        "display" => (g::SCREEN, tr("Display").into(), None, Act::Url("ms-settings:display".into())),
-        "clips" => (g::STASH, tr("Clipboard").into(), None, Act::Open(What::Clips)),
-        "settings" => (g::SETTINGS, tr("Settings").into(), None, Act::Open(What::Settings(Page::General))),
+        "screenshot" => (g::PICTURE, tr("Screenshot").into(), None, None, Act::Url("ms-screenclip:".into())),
+        "picker" => (g::PICKER, tr("Colour picker").into(), None, None, Act::ColorPicker),
+        "night" => (g::NIGHT, tr("Night light").into(), st.night_light_on.then_some(IOS_AMBER), None, Act::Url("ms-settings:nightlight".into())),
+        "cast" => (g::CAST, tr("Cast").into(), None, None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
+        "location" => (g::PLACE, tr("Location").into(), st.location_on.then_some(IOS_BLUE), None, Act::Url("ms-settings:privacy-location".into())),
+        "lock" => (g::LOCK, tr("Lock").into(), None, None, Act::Session(Session::Lock)),
+        "taskmgr" => (g::SPEED, tr("Task Manager").into(), None, None, Act::Url("taskmgr.exe".into())),
+        "access" => (g::ACCESS, tr("Accessibility").into(), None, None, Act::Url("ms-settings:easeofaccess".into())),
+        "display" => (g::SCREEN, tr("Display").into(), None, None, Act::Url("ms-settings:display".into())),
+        "clips" => (g::STASH, tr("Clipboard").into(), None, None, Act::Open(What::Clips)),
+        "settings" => (g::SETTINGS, tr("Settings").into(), None, None, Act::Open(What::Settings(Page::General))),
         _ => return None,
     })
 }
@@ -588,7 +652,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let set_b = hdr.cut_left(30.0).center(30.0, 30.0);
     glass_fill(ui, set_b, 15.0);
     ui.p.icon(g::SETTINGS, set_b, 14.0, c.text);
-    ui.spot(set_b, tr("Settings"), 15.0, Act::Open(What::Settings(Page::General)));
+    ui.spot(set_b, tr("Settings"), 15.0, Act::Open(What::Settings(Page::General))).glow = None;
     hdr.cut_left(10.0);
     let status_lbl = if !wifi_on {
         tr("Offline").to_string()
@@ -604,7 +668,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     glass_fill(ui, edit_p, 12.0);
     ui.p.icon(g::EDIT, rect(edit_p.x + 8.0, edit_p.y, 14.0, edit_p.h), 11.5, c.text);
     ui.text(tr("Edit"), rect(edit_p.x + 25.0, edit_p.y, edit_p.w - 30.0, edit_p.h), 11.2, 600, c.text);
-    ui.spot(edit_p, tr("Edit"), 12.0, Act::Open(What::Quick(Quick::Edit)));
+    ui.spot(edit_p, tr("Edit"), 12.0, Act::Open(What::Quick(Quick::Edit))).glow = None;
     hdr.cut_right(10.0);
 
     // Compact battery pill (clicking opens Power popup).
@@ -615,7 +679,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         glass_fill(ui, bp, 11.0);
         ui.p.icon(battery_glyph(b), rect(bp.x + 5.0, bp.y, 15.0, bp.h), 12.5, if b.plugged { IOS_GREEN } else { c.dim });
         ui.text(&bt, rect(bp.x + 21.0, bp.y, bp.w - 25.0, bp.h), 10.8, 600, c.text);
-        ui.spot(bp, tr("Power"), 11.0, Act::Open(What::Quick(Quick::Power)));
+        ui.spot(bp, tr("Power"), 11.0, Act::Open(What::Quick(Quick::Power))).glow = None;
         hdr.cut_right(8.0);
     }
     if wifi_on {
@@ -653,6 +717,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         ui,
         row1[0],
         if wifi_on { net_glyph(st) } else { g::WIFI[0] },
+        g::WIFI[3],
         wifi_name,
         Some(if wifi_on { if n.online { tr("Connected") } else { tr("On") } } else { tr("Off") }),
         wifi_on,
@@ -668,6 +733,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     wide_pill(
         ui,
         row1[1],
+        g::BLUETOOTH,
         g::BLUETOOTH,
         "Bluetooth",
         Some(bt_sub),
@@ -700,7 +766,9 @@ fn main(ui: &mut Ui, mut a: Rect) {
         glass_fill(ui, moon_orb, 23.0);
         ui.p.icon(g::MOON, moon_orb, 19.0, c.text);
     }
-    ui.spot(moon_orb, tr("Do Not Disturb"), 23.0, Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true)));
+    let moon_s = ui.spot(moon_orb, tr("Do Not Disturb"), 23.0, Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true)));
+    moon_s.glow = None;
+    moon_s.anim = Some(ToggleAnim { orb: moon_orb, glyph: g::MOON, size: 19.0, col: INK_DARK, on: !dnd });
     left.cut_top(10.0);
 
     // LEFT ROW 4: Horizontal Volume pill slider + Speaker/Mute circle orb (instant Sound <-> Silent!).
@@ -719,6 +787,19 @@ fn main(ui: &mut Ui, mut a: Rect) {
     }
     let spk_s = ui.spot(spk_orb, if st.sound.muted { tr("Silent") } else { tr("Sound") }, 23.0, Act::Mute);
     spk_s.alt = Act::Open(What::Quick(Quick::Sound));
+    spk_s.glow = None;
+    let unmute_glyph = match (st.sound.volume * 100.0) as u32 {
+        0..=33 => g::VOLUME[1],
+        34..=66 => g::VOLUME[2],
+        _ => g::VOLUME[3],
+    };
+    spk_s.anim = Some(ToggleAnim {
+        orb: spk_orb,
+        glyph: if st.sound.muted { unmute_glyph } else { g::BELL_OFF },
+        size: 19.0,
+        col: INK_DARK,
+        on: st.sound.muted,
+    });
 
     // ── RIGHT HALF: Your exact customizable Windows tile pages + Background tray page ──
     let tiles = enabled_tiles(st);
@@ -733,12 +814,26 @@ fn main(ui: &mut Ui, mut a: Rect) {
         for (idx, dr) in dot_cols.into_iter().enumerate() {
             let on = idx == page;
             ui.p.circle(dr.cx(), dr.cy(), if on { 3.3 } else { 2.7 }, if on { c.text } else { c.faint });
-            ui.spot(dr, tr("Edit"), 6.0, Act::QuickPage(idx as u8));
+            let lbl = if idx < tile_pages { tr("Quick settings") } else { tr("In the background") };
+            ui.spot(dr, lbl, 6.0, Act::QuickPage(idx as u8)).glow = None;
         }
         right.cut_bottom(6.0);
     } else {
         right.cut_bottom(20.0);
     }
+
+    // Right column pages (tiles + Background tray) live inside `ui.out.body` so sliding
+    // glides ONLY the right matrix — Wi-Fi, Bluetooth, Media, Devices, and Sliders stay bolted still.
+    ui.out.body = Some((right, right.h));
+}
+
+fn main_right_body(ui: &mut Ui, mut right: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let tiles = enabled_tiles(st);
+    let tile_pages = tiles.len().div_ceil(PAGE_TILES).max(1);
+    let has_tray = !tray(st).is_empty();
+    let total_pages = tile_pages + has_tray as usize;
+    let page = (st.quick_page as usize).min(total_pages.saturating_sub(1));
 
     if page < tile_pages {
         let slice = &tiles[page * PAGE_TILES..((page + 1) * PAGE_TILES).min(tiles.len())];
@@ -746,9 +841,9 @@ fn main(ui: &mut Ui, mut a: Rect) {
         let rows = (0..3).map(|i| rect(right.x, right.y + i as f32 * (row_h + 6.0), right.w, row_h));
         for (row_ids, row_r) in slice.chunks(4).zip(rows) {
             for (id, cell) in row_ids.iter().zip(row_r.columns(4, 6.0)) {
-                if let Some((gl, label, on_col, act)) = tile_spec(st, id) {
+                if let Some((gl, label, on_col, pop_col, act)) = tile_spec(st, id) {
                     // Right-clicking any orb opens Edit so rearranging tiles is effortless.
-                    matrix_orb(ui, cell, gl, &label, on_col, act, Act::Open(What::Quick(Quick::Edit)));
+                    matrix_orb(ui, cell, gl, &label, on_col, pop_col, act, Act::Open(What::Quick(Quick::Edit)));
                 }
             }
         }
@@ -763,6 +858,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
                 let tip = if t.tip.is_empty() { tr("App in the background").to_string() } else { t.tip.replace(['\r', '\n'], " ") };
                 let s = ui.spot(q, &tip, 23.0, Act::Tray(*i));
                 s.alt = Act::TrayMenu(*i);
+                s.glow = None;
                 s.tip = Some(tip);
                 ui.picture(&IconRef::File(format!("tray:{i}")), q.center(22.0, 22.0));
             }
@@ -1034,10 +1130,12 @@ pub fn body(ui: &mut Ui, q: Quick) {
             sessions(ui, a);
         }
         Quick::Main if st.mixer => sessions(ui, a),
+        Quick::Main => main_right_body(ui, a),
         _ => {}
     }
 }
 
+#[cfg(test)]
 fn session_height(st: &State) -> f32 {
     st.sound.sessions.len().max(1) as f32 * 56.0
 }

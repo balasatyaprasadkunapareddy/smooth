@@ -250,6 +250,42 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
         }
     }
+    /// Backward-sweeping concave sunray fan anchored cleanly at `(tip_x, cy)` (zero forward leak).
+    #[allow(clippy::too_many_arguments)]
+    pub fn sunray_glow(&self, tip_x: f32, cy: f32, tail: f32, flare: f32, tip_r: f32, stops: &[(f32, Color)]) {
+        if tail <= 2.0 || flare <= 0.5 {
+            return;
+        }
+        let g = self.path(|s| unsafe {
+            let x0 = tip_x;
+            let x_back = tip_x - tail;
+            s.BeginFigure(v2(x0, cy - tip_r), D2D1_FIGURE_BEGIN_FILLED);
+            // Gently bent concave upper ray edge fanning backward.
+            s.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: v2(x0 - tail * 0.28, cy - tip_r - (flare - tip_r) * 0.20),
+                point2: v2(x0 - tail * 0.62, cy - flare * 0.88),
+                point3: v2(x_back, cy - flare),
+            });
+            s.AddLine(v2(x_back, cy + flare));
+            // Mirrored concave lower ray edge sweeping back into the playhead tip.
+            s.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: v2(x0 - tail * 0.62, cy + flare * 0.88),
+                point2: v2(x0 - tail * 0.28, cy + tip_r + (flare - tip_r) * 0.20),
+                point3: v2(x0, cy + tip_r),
+            });
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        let Some(g) = g else { return };
+        unsafe {
+            let s: Vec<_> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color: c(color) }).collect();
+            let Ok(rt) = self.dc.cast::<ID2D1RenderTarget>() else { return };
+            let Ok(col_list) = rt.CreateGradientStopCollection(&s, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v2(tip_x, cy), endPoint: v2(tip_x - tail, cy) };
+            if let Ok(b) = self.dc.CreateLinearGradientBrush(&props, None, &col_list) {
+                self.dc.FillGeometry(&g, &b, None);
+            }
+        }
+    }
     /// Smooth feathered elliptical radial glow (zero banding, zero hard edges).
     pub fn radial_glow(&self, cx: f32, cy: f32, rx: f32, ry: f32, stops: &[(f32, Color)]) {
         if rx <= 0.0 || ry <= 0.0 {
