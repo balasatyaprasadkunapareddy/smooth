@@ -62,6 +62,18 @@ pub fn title(h: isize) -> String {
     let n = unsafe { GetWindowTextW(hwnd(h), &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
+/// Visible screen rectangle of a window in desktop pixels (prefers DWM extended frame bounds).
+pub fn frame(h: isize) -> Option<Rect> {
+    unsafe {
+        let w = hwnd(h);
+        let mut r = RECT::default();
+        if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_err() && GetWindowRect(w, &mut r).is_err() {
+            return None;
+        }
+        let (rw, rh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        (rw > 40.0 && rh > 40.0).then_some(rect(r.left as f32, r.top as f32, rw, rh))
+    }
+}
 
 /// Would the taskbar show it?
 fn on_taskbar(h: HWND) -> bool {

@@ -79,6 +79,33 @@ pub fn reg_bytes(root: HKEY, path: &str, name: &str) -> Option<Vec<u8>> {
         Some(v)
     }
 }
+fn reg_string(root: HKEY, path: &str, name: &str) -> Option<String> {
+    let bytes = reg_bytes(root, path, name)?;
+    if bytes.len() < 2 {
+        return None;
+    }
+    let u16s: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let end = u16s.iter().position(|&c| c == 0).unwrap_or(u16s.len());
+    Some(String::from_utf16_lossy(&u16s[..end]))
+}
+/// Real Windows Location service toggle state.
+pub fn location_on() -> bool {
+    const PATH: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location";
+    let sys_allow = reg_string(HKEY_LOCAL_MACHINE, PATH, "Value").is_some_and(|v| v.eq_ignore_ascii_case("Allow"));
+    let user_deny = reg_string(HKEY_CURRENT_USER, PATH, "Value").is_some_and(|v| v.eq_ignore_ascii_case("Deny"));
+    sys_allow && !user_deny
+}
+/// Real Windows Night light state from the CloudStore state blob.
+pub fn night_light_on() -> bool {
+    const PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate";
+    let Some(data) = reg_bytes(HKEY_CURRENT_USER, PATH, "Data") else { return false };
+    (data.len() > 24 && data[23] == 0x10 && data[24] == 0x00) || (data.len() > 18 && data[18] == 0x15)
+}
+/// Real Windows Airplane mode state (`SystemRadioState`: `1` = on, `0` = off).
+pub fn airplane_on() -> Option<bool> {
+    const PATH: &str = r"SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState";
+    reg_u32(HKEY_LOCAL_MACHINE, PATH, "").map(|v| v == 1)
+}
 /// The names of the keys under a key.
 pub fn reg_keys(root: HKEY, path: &str) -> Vec<String> {
     let mut out = vec![];

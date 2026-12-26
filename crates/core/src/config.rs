@@ -40,7 +40,7 @@ choice!(
     /// Where an AI account is shown.
     Seat { Bar, Panel, Hidden }
 );
-choice!(Glass { Live, Wallpaper, Solid });
+choice!(Glass { Live, Liquid, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
@@ -312,13 +312,17 @@ impl Default for Home {
             focus_minutes: 25,
             quick_tiles: vec![
                 "airplane".into(),
+                "theme".into(),
                 "quiet".into(),
                 "focus".into(),
-                "theme".into(),
+                "eco".into(),
                 "screenshot".into(),
                 "picker".into(),
                 "night".into(),
                 "cast".into(),
+                "location".into(),
+                "lock".into(),
+                "taskmgr".into(),
             ],
         }
     }

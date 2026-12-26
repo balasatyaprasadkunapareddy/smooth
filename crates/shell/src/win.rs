@@ -306,6 +306,12 @@ pub fn raise(h: isize) {
         let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 }
+/// Hide this window from screen capture / Desktop Duplication so GPU Liquid Glass never captures itself.
+pub fn exclude_from_capture(h: isize, on: bool) {
+    unsafe {
+        let _ = SetWindowDisplayAffinity(hwnd(h), if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
+    }
+}
 pub fn destroy(h: isize) {
     unsafe {
         let _ = DestroyWindow(hwnd(h));

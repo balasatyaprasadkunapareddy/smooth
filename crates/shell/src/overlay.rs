@@ -8,8 +8,8 @@ use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
-use smooth_core::config::{Edge, Island};
+use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, LensShape, Liquid, Thumbs};
+use smooth_core::config::{Edge, Glass as GlassKind, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -48,6 +48,7 @@ pub struct Cargo {
 pub fn grows_from(w: &What) -> Option<Island> {
     match w {
         What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update | What::Quick(Quick::Media) => Some(Island::Pill),
+        What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound) => None,
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -131,6 +132,7 @@ pub struct Overlay {
     touch: Touch,
     style: GlassStyle,
     wall: Option<Layer>,
+    liquid: Option<Liquid>,
     lens: Lens,
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
@@ -195,6 +197,7 @@ impl Overlay {
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
             wall: None,
+            liquid: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
             thumbs_at: None,
@@ -235,17 +238,38 @@ impl Overlay {
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
-        let backdrop = match wall {
-            _ if solid => Backdrop::Solid,
-            Some(b) => {
-                let l = self.gfx.layer()?;
-                l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
-                l.stretch()?;
-                let brush = l.brush().cast()?;
-                self.wall = Some(l);
-                Backdrop::Wallpaper(brush)
+        let want_liquid = !solid && st.cfg.look.glass == GlassKind::Liquid;
+        let backdrop = if want_liquid {
+            win::exclude_from_capture(self.show, true);
+            if self.liquid.is_none() {
+                let hm = windows::Win32::Graphics::Gdi::HMONITOR(self.m.id as *mut _);
+                match Liquid::new(&self.gfx.compositor, hm, self.m.w as u32, self.m.h as u32, self.scale, st.pal.dark, st.cfg.look.tint) {
+                    Ok(l) => self.liquid = Some(l),
+                    Err(_) => {
+                        win::exclude_from_capture(self.show, false);
+                    }
+                }
             }
-            None => Backdrop::Live,
+            match &self.liquid {
+                Some(l) => Backdrop::Liquid(l.brush.cast()?),
+                None => Backdrop::Live,
+            }
+        } else {
+            if self.liquid.take().is_some() {
+                win::exclude_from_capture(self.show, false);
+            }
+            match wall {
+                _ if solid => Backdrop::Solid,
+                Some(b) => {
+                    let l = self.gfx.layer()?;
+                    l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
+                    l.stretch()?;
+                    let brush = l.brush().cast()?;
+                    self.wall = Some(l);
+                    Backdrop::Wallpaper(brush)
+                }
+                None => Backdrop::Live,
+            }
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -253,7 +277,49 @@ impl Overlay {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
+        self.sync_liquid(st, false);
         Ok(())
+    }
+
+    /// Push live glass shapes to the GPU Liquid Glass shader. Only does work when shapes change or animating.
+    pub fn sync_liquid(&mut self, st: &State, paused: bool) {
+        let Some(liq) = self.liquid.as_mut() else { return };
+        let now = Instant::now();
+        let mut shapes = Vec::with_capacity(self.bar.len() + 6);
+        let push = |out: &mut Vec<LensShape>, s: &Surface| {
+            if s.glass.visible() {
+                let sh = s.glass.shape(now);
+                if sh.rect.w > 2.0 && sh.rect.h > 2.0 {
+                    out.push(LensShape { x: sh.rect.x, y: sh.rect.y, w: sh.rect.w, h: sh.rect.h, r: sh.radius });
+                }
+            }
+        };
+        if self.side != Side::Gone {
+            for (_, s) in &self.bar {
+                push(&mut shapes, s);
+            }
+            for opt in [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo] {
+                if let Some(s) = opt {
+                    push(&mut shapes, s);
+                }
+            }
+            for (s, _) in &self.leaving {
+                push(&mut shapes, s);
+            }
+        }
+        let off = paused || self.side == Side::Gone || shapes.is_empty();
+        liq.update(&shapes, self.scale, st.pal.dark, st.cfg.look.tint, off);
+    }
+
+    /// True while any glass visual is mid-spring so Liquid refraction tracks it smoothly.
+    pub fn liquid_animating(&self) -> bool {
+        if self.liquid.is_none() || self.side == Side::Gone {
+            return false;
+        }
+        let now = Instant::now();
+        self.bar.iter().any(|(_, s)| s.glass.visible() && !s.glass.settled(now))
+            || [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().any(|s| s.glass.visible() && !s.glass.settled(now))
+            || !self.leaving.is_empty()
     }
 
     /// Keep maximised windows off the bar.
@@ -369,11 +435,33 @@ impl Overlay {
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating = |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grows_from(&p.what).is_none() && in_the_middle(&p.what) == sheet);
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
+        let main_rect = self.bar.iter().find(|(_, s)| matches!(s.what, What::Quick(Quick::Main))).map(|(_, s)| s.rect);
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
+                What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound) => {
+                    // Sit cleanly SIDE-BY-SIDE right beside the Control Center (zero overlap, never sky-high!).
+                    let gap = 12.0;
+                    if let Some(mr) = main_rect {
+                        let right_x = mr.right() + gap;
+                        let left_x = mr.x - s.0 - gap;
+                        let x = if right_x + s.0 <= cx.ctx.w - 12.0 {
+                            right_x
+                        } else if left_x >= 12.0 {
+                            left_x
+                        } else {
+                            (cx.ctx.w - s.0 - 12.0).max(12.0)
+                        };
+                        let y = (mr.bottom() - s.1).clamp(12.0, (cx.ctx.h - s.1 - 12.0).max(12.0));
+                        rect(x, y, s.0, s.1)
+                    } else {
+                        let x = (p.from.x - s.0 * 0.5).clamp(12.0, (cx.ctx.w - s.0 - 12.0).max(12.0));
+                        let y = (p.from.y - s.1 * 0.5).clamp(12.0, (cx.ctx.h - s.1 - 12.0).max(12.0));
+                        rect(x, y, s.0, s.1)
+                    }
+                }
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
@@ -382,6 +470,18 @@ impl Overlay {
         let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
+                (Some(old), Some(p)) if matches!(p.what, What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound)) && old.what != p.what => {
+                    let prev = slot.take().unwrap();
+                    prev.glass.pop_out(motion.popover().max(Duration::from_millis(180)))?;
+                    self.leaving.push((prev, None));
+                    let r = rect_of(&p);
+                    let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                    let anchor_x = if main_rect.is_some_and(|mr| r.x > mr.cx()) { r.x } else { r.right() };
+                    let time = motion.popover().max(Duration::from_millis(240));
+                    s.glass.pop_in((anchor_x * self.scale, r.cy() * self.scale), time)?;
+                    *slot = Some(s);
+                }
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
@@ -392,17 +492,27 @@ impl Overlay {
                     let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
+                        What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound) => {
+                            let ax = if main_rect.is_some_and(|mr| r.x > mr.cx()) { r.x } else { r.right() };
+                            (ax, r.cy())
+                        }
                         What::Menu(_) => (p.from.x, p.from.y),
                         _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
                         _ => (p.from.cx(), if bottom { r.bottom() } else { r.y }),
                     };
-                    let time = if p.what == What::Switcher { motion.popover().mul_f32(0.6) } else { motion.popover() };
+                    let time = if p.what == What::Switcher {
+                        motion.popover().mul_f32(0.6)
+                    } else if matches!(p.what, What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound)) {
+                        motion.popover().max(Duration::from_millis(260))
+                    } else {
+                        motion.popover()
+                    };
                     s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
-                    s.glass.pop_out(motion.popover().mul_f32(0.8))?;
+                    s.glass.pop_out(motion.popover().max(Duration::from_millis(190)))?;
                     self.leaving.push((s, None));
                 }
                 (None, None) => {}
@@ -749,6 +859,38 @@ impl Overlay {
     pub fn land(&self, i: Island, motion: Motion) {
         if let Some(s) = self.surface(Slot::Bar(i)).filter(|_| !motion.reduced && self.side.shows(i)) {
             let _ = s.glass.press(true, None).and_then(|_| s.glass.press(false, motion.bounce()));
+        }
+    }
+    /// Smooth GPU-compositor frosted card animation for window open, minimize, or close.
+    pub fn ghost(&mut self, st: &State, motion: Motion, id: &str, desktop_rect: Rect, kind: smooth_compose::play::WinMove) {
+        if motion.reduced || self.side == Side::Gone {
+            return;
+        }
+        let k = self.scale;
+        let local = rect(desktop_rect.x - self.m.x as f32, desktop_rect.y - self.m.y as f32, desktop_rect.w, desktop_rect.h);
+        // Only animate on the monitor containing the window's centre.
+        if local.cx() < 0.0 || local.cx() >= self.m.w as f32 || local.cy() < 0.0 || local.cy() >= self.m.h as f32 {
+            return;
+        }
+        let Some(apps) = self.surface(Slot::Bar(Island::Apps)) else { return };
+        let icon_dip = apps
+            .page
+            .out
+            .spots
+            .iter()
+            .find(|sp| sp.drag.as_deref() == Some(id))
+            .map(|sp| sp.r.offset(apps.rect.x, apps.rect.y))
+            .unwrap_or_else(|| apps.rect.center(32.0, 32.0));
+        let icon_px = px(icon_dip, k);
+        let time = match kind {
+            smooth_compose::play::WinMove::Open => Duration::from_millis(240),
+            smooth_compose::play::WinMove::Minimize => Duration::from_millis(230),
+            smooth_compose::play::WinMove::Close => Duration::from_millis(190),
+        };
+        if let Ok(v) = smooth_compose::play::window_ghost(&self.gfx, local, icon_px, st.pal.dark, kind, time) {
+            if self.panels.Children().and_then(|c| c.InsertAtTop(&v)).is_ok() {
+                self.flights.push((v, Instant::now() + time));
+            }
         }
     }
     /// For games: not even the thread at the edge stays.

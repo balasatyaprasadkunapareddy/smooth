@@ -33,6 +33,8 @@ pub fn span(d: Duration) -> TimeSpan {
 pub enum Backdrop {
     /// What is behind the window, blurred live by the Windows GPU compositor.
     Live,
+    /// Real GPU-only 2D SDF lens refraction + dispersion via DXGI Desktop Duplication & D3D11 HLSL.
+    Liquid(CompositionBrush),
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
     Solid,
@@ -247,21 +249,23 @@ impl Glass {
                 brush.SetSourceParameter(h!("behind"), &c.CreateHostBackdropBrush()?)?;
                 self.backdrop.SetBrush(&brush)?;
             }
-            Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
+            Backdrop::Wallpaper(b) | Backdrop::Liquid(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
+            // In Liquid mode, side-by-side pop-ups sit beside the Control Center over live desktop,
+            // so keep only a gentle frost veil if overlapping (never smothering the GPU SDF refraction!).
             let live = matches!(s.backdrop, Backdrop::Live);
             if live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
-                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.65))?.CreateBrush()?;
+                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.75))?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
                 f.SetBrush(&brush)?;
             }
             f.SetIsVisible(live)?;
         }
         let expr = |e: &HSTRING| self.expr(e);
-        if let Backdrop::Wallpaper(_) = s.backdrop {
+        if matches!(s.backdrop, Backdrop::Wallpaper(_) | Backdrop::Liquid(_)) {
             self.backdrop.StopAnimation(h!("Offset"))?;
             self.backdrop.StopAnimation(h!("Size"))?;
             self.backdrop.SetOffset(Vector3::default())?;
@@ -270,12 +274,20 @@ impl Glass {
             self.backdrop.StartAnimation(h!("Offset"), &expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
             self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
         }
-        // Refined vertical density gradient — calm and luxurious.
+        // Keep Liquid Glass pop-ups crystal-translucent so real GPU 2D SDF corner bending shines through!
+        let is_liquid = matches!(s.backdrop, Backdrop::Liquid(_));
+        let k_tint = if is_liquid {
+            if p.dark { 0.76 } else { 0.72 }
+        } else if self.frost.borrow().is_some() {
+            if p.dark { 1.10 } else { 1.08 }
+        } else {
+            1.0
+        };
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0.alpha((p.tint.0.a * k_tint).min(0.92))))?)?;
+        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1.alpha((p.tint.1.a * k_tint).min(0.94))))?)?;
         self.tint.SetBrush(&tint)?;
 
         // Soft, classes-apart curved glass sheen (quiet top-left reflection, zero glare).
@@ -453,24 +465,29 @@ impl Glass {
     pub fn anchor(&self) -> (f32, f32) {
         self.anchor.get()
     }
-    /// Fade and scale in smoothly from the point nearest its owner.
+    /// Silky bouncy zoom-out pop-in anchored right on the edge nearest its source control.
     pub fn pop_in(&self, from: (f32, f32), time: Duration) -> Result<()> {
         self.show()?;
         if time.is_zero() {
             return Ok(());
         }
         self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
-        fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
-        zoom(&self.root, Some(0.93), 1.0, time)
+        fade(&self.root, Some(0.0), 1.0, time.min(Duration::from_millis(180)), Duration::ZERO)?;
+        // Tactile iOS Liquid Glass bounce: noticeable overshoot without jitter.
+        let spring = Spring::new(15.5, 0.56);
+        scale(&self.root, Some(0.72), 1.0, Some(spring), Duration::ZERO)?;
+        go(&self.root, h!("Offset.X"), Some(if from.0 > 1.0 { -10.0 } else { 10.0 }), 0.0, Some(spring), Duration::ZERO)
     }
+    /// Smooth zoom-in collapse back toward the clicked control.
     pub fn pop_out(&self, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
             return self.hide();
         }
+        let d = time.max(Duration::from_millis(180));
         self.visible.set(false);
-        self.fade_until.set(Some(Instant::now() + time));
-        fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        zoom(&self.root, None, 0.96, time)
+        self.fade_until.set(Some(Instant::now() + d));
+        fade(&self.root, None, 0.0, d, Duration::ZERO)?;
+        zoom(&self.root, None, 0.80, d)
     }
     pub fn leaving(&self) -> bool {
         self.fade_until.get().is_some()

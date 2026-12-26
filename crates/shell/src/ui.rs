@@ -85,6 +85,10 @@ pub mod g {
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
     pub const AIRPLANE: char = '\u{E709}';
+    pub const CONTRAST: char = '\u{E793}';
+    pub const UP: char = '\u{E70E}';
+    pub const NOTE: char = '\u{EC4F}';
+    pub const BELL_OFF: char = '\u{E7ED}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
 }
@@ -425,4 +429,40 @@ pub fn bytes(n: u64) -> String {
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
     format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
+}
+
+/// Sleek playback scrubber with a soft luminous glow radiating from the playhead tip.
+pub fn glow_track(p: &Painter, bar: Rect, v: f32, tint: Color, dark: bool) {
+    let v = v.clamp(0.0, 1.0);
+    let r = bar.h / 2.0;
+    let bg = if dark { Color::WHITE.alpha(0.22) } else { Color::BLACK.alpha(0.14) };
+    p.fill(bar, r, bg);
+    let fw = (bar.w * v).max(if v > 0.0 { bar.h } else { 0.0 });
+    if fw <= 0.0 {
+        return;
+    }
+    let tip_x = (bar.x + fw).min(bar.right());
+    let cy = bar.cy();
+    // Smooth feathered optical glow trailing gently behind the playhead tip (zero hard rings).
+    let bloom = tint.mix(Color::WHITE, 0.78);
+    let peak = if dark { 0.42 } else { 0.50 };
+    let wide = (fw * 0.65).clamp(20.0, 42.0);
+    let ry = (bar.h * 3.0).clamp(8.0, 15.0);
+    p.radial_glow(
+        (tip_x - wide * 0.22).max(bar.x),
+        cy,
+        wide,
+        ry,
+        &[
+            (0.0, Color::WHITE.alpha(peak)),
+            (0.28, bloom.alpha(peak * 0.52)),
+            (0.62, bloom.alpha(peak * 0.16)),
+            (1.0, bloom.alpha(0.0)),
+        ],
+    );
+    // Tinted played track warming cleanly into pure luminous white at the tip.
+    let start = if dark { tint.mix(Color::WHITE, 0.36).alpha(0.86) } else { tint.mix(Color::WHITE, 0.12).alpha(0.90) };
+    let mid = tint.mix(Color::WHITE, 0.72).alpha(0.95);
+    let end = Color::WHITE.alpha(if dark { 0.99 } else { 0.98 });
+    p.fill_gradient(rect(bar.x, bar.y, fw, bar.h), r, &[(0.0, start), (0.68, mid), (1.0, end)], true);
 }

@@ -565,13 +565,7 @@ fn pill(f: &mut Flow, st: &State) {
                     let area = ui.p.area();
                     let inset = (area.h * 0.56).min(area.w * 0.25);
                     let track_r = rect(inset, area.bottom() - 4.5, (area.w - inset * 2.0).max(1.0), 2.4);
-                    ui.p.fill(track_r, 1.2, Color::WHITE.alpha(if c.dark { 0.16 } else { 0.42 }));
-                    ui.p.fill_gradient(
-                        rect(track_r.x, track_r.y, (track_r.w * prog).max(3.0), track_r.h),
-                        1.2,
-                        &[(0.0, mc.alpha(0.82)), (1.0, mc.mix(Color::WHITE, 0.28))],
-                        true,
-                    );
+                    glow_track(ui.p, track_r, prog, mc, c.dark);
                 }
             }
             f.gap(8.0);

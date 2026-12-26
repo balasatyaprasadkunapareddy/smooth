@@ -44,6 +44,8 @@ pub struct Net {
     pub blocked: bool,
     /// The network that could not be joined last time.
     pub failed: Option<String>,
+    /// True while an active Wi-Fi/Bluetooth scan is running.
+    pub scanning: bool,
     pub devices: Vec<Bluetooth>,
 }
 #[derive(Clone, Debug)]
@@ -306,11 +308,20 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
             status(&mut net);
             let on = |k| radio(k).map(|r| r.State().is_ok_and(|s| s == RadioState::On));
             (net.wifi, net.bluetooth) = (on(RadioKind::WiFi), on(RadioKind::Bluetooth));
-            net.airplane = net.wifi != Some(true) && net.bluetooth != Some(true) && (net.wifi.is_some() || net.bluetooth.is_some());
+            net.airplane = crate::util::airplane_on().unwrap_or(net.wifi != Some(true) && net.bluetooth != Some(true) && (net.wifi.is_some() || net.bluetooth.is_some()));
             // Always try to show the real connected Wi-Fi SSID name even on Refresh (not only Scan).
+            if scan {
+                net.scanning = true;
+                if last.as_ref() != Some(&net) {
+                    last = Some(net.clone());
+                    post(net.clone());
+                }
+            }
             if let Some(w) = Wlan::open() {
                 if scan {
                     unsafe { WlanScan(w.handle, &w.interface, None, None, None) };
+                    // Active hardware scan finishes asynchronously; refresh results shortly after.
+                    later(&own, 2200, Cmd::Refresh);
                 }
                 match w.list() {
                     Ok(l) => {
@@ -321,7 +332,7 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                             net.wireless = true;
                             net.online = true;
                         }
-                        if scan || net.networks.is_empty() {
+                        if scan || net.networks.is_empty() || !l.is_empty() {
                             (net.networks, net.blocked) = (l, false);
                         }
                     }
@@ -329,9 +340,10 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                     Err(_) => {}
                 }
             }
-            if scan {
+            if scan || (net.bluetooth == Some(true) && net.devices.is_empty()) {
                 net.devices = if net.bluetooth == Some(true) { paired() } else { vec![] };
             }
+            net.scanning = false;
             if last.as_ref() != Some(&net) {
                 last = Some(net.clone());
                 post(net.clone());

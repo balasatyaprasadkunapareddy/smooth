@@ -193,23 +193,14 @@ fn media(ui: &mut Ui, r: Rect) {
     ui.text(if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist }, rect(top.x, top.y + 22.0, top.w, 18.0), 12.5, 400, c.dim);
 
     a.cut_top(4.0);
-    // Liquid Glass playback scrubber with glossy white-rimmed thumb knob.
+    // Glowing Liquid Glass playback scrubber matching iOS Now Playing.
     let now = t.now();
     if t.duration > 0.0 {
         let line = a.cut_top(18.0);
-        let bar = rect(line.x, line.cy() - 3.0, line.w, 6.0);
+        let bar = rect(line.x, line.cy() - 2.4, line.w, 4.8);
         let v = (now / t.duration).clamp(0.0, 1.0) as f32;
-        ui.p.fill(bar, 3.0, if c.dark { smooth_core::color::Color::WHITE.alpha(0.16) } else { smooth_core::color::Color::BLACK.alpha(0.11) });
-        ui.p.fill_gradient(
-            rect(bar.x, bar.y, (bar.w * v).max(6.0), bar.h),
-            3.0,
-            &[(0.0, tint), (1.0, tint.mix(smooth_core::color::Color::WHITE, 0.35))],
-            true,
-        );
+        glow_track(ui.p, bar, v, tint, c.dark);
         if t.can_seek {
-            let kx = bar.x + bar.w * v;
-            ui.p.circle(kx, bar.cy(), 5.2, smooth_core::color::Color::WHITE);
-            ui.p.stroke(rect(kx - 5.2, bar.cy() - 5.2, 10.4, 10.4), 5.2, 0.8, smooth_core::color::Color::BLACK.alpha(0.14));
             let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));
             s.role = Role::Slider;
             s.glow = None;

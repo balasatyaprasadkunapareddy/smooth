@@ -249,6 +249,21 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
         }
     }
+    /// Smooth feathered elliptical radial glow (zero banding, zero hard edges).
+    pub fn radial_glow(&self, cx: f32, cy: f32, rx: f32, ry: f32, stops: &[(f32, Color)]) {
+        if rx <= 0.0 || ry <= 0.0 {
+            return;
+        }
+        unsafe {
+            let s: Vec<_> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color: c(color) }).collect();
+            let Ok(rt) = self.dc.cast::<ID2D1RenderTarget>() else { return };
+            let Ok(col_list) = rt.CreateGradientStopCollection(&s, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: v2(cx, cy), gradientOriginOffset: v2(0.0, 0.0), radiusX: rx, radiusY: ry };
+            if let Ok(b) = self.dc.CreateRadialGradientBrush(&props, None, &col_list) {
+                self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(cx, cy), radiusX: rx, radiusY: ry }, &b);
+            }
+        }
+    }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {
         unsafe {
             let g = self.gfx.factory.CreatePathGeometry().ok()?;

@@ -26,8 +26,8 @@ pub struct At {
 
 impl App {
     pub fn act(&mut self, a: Act, at: At) {
-        // A menu is gone once something was chosen from it.
-        if at.slot == Slot::Menu {
+        // A context menu is gone once something was chosen from it; floating Quick pop-ups stay open.
+        if at.slot == Slot::Menu && matches!(self.shown.menu.as_ref().map(|p| &p.what), Some(What::Menu(_))) {
             self.close_menu();
         }
         match a {
@@ -38,6 +38,20 @@ impl App {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
+            }
+            Act::Open(What::Quick(q @ (Quick::Wifi | Quick::Bluetooth | Quick::Sound))) if self.panel() == Some(&What::Quick(Quick::Main)) => {
+                match q {
+                    Quick::Wifi | Quick::Bluetooth => {
+                        self.st.net.scanning = true;
+                        let _ = self.to.net.send(net::Cmd::Scan);
+                        self.dirty |= topic::NET;
+                    }
+                    Quick::Sound => {
+                        let _ = self.to.audio.send(audio::Cmd::Refresh);
+                    }
+                    _ => {}
+                }
+                self.open_menu(What::Quick(q), at.monitor, at.from.cx(), at.from.y);
             }
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
@@ -53,7 +67,14 @@ impl App {
                     self.open(w, Some(at.monitor), from)
                 }
             }
-            Act::Close => self.close(true),
+            Act::CloseMenu => self.close_menu(),
+            Act::Close => {
+                if self.shown.menu.is_some() {
+                    self.close_menu();
+                } else {
+                    self.close(true);
+                }
+            }
 
             Act::App(id) => self.app(&id),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
@@ -280,6 +301,26 @@ impl App {
                     c.home.quick_tiles.push(id);
                 }
             }),
+            Act::MoveTile(id, dir) => self.set(|c| {
+                let Some(pos) = c.home.quick_tiles.iter().position(|t| t == &id) else { return };
+                let to = (pos as i32 + dir).clamp(0, c.home.quick_tiles.len().saturating_sub(1) as i32) as usize;
+                if to != pos {
+                    c.home.quick_tiles.swap(pos, to);
+                }
+            }),
+            Act::QuickPage(p) => {
+                self.st.quick_page = p;
+                self.dirty |= topic::VIEW;
+            }
+            Act::ScanNet => {
+                self.st.net.scanning = true;
+                let _ = self.to.net.send(net::Cmd::Scan);
+                self.dirty |= topic::NET;
+            }
+            Act::RefreshAudio => {
+                let _ = self.to.audio.send(audio::Cmd::Refresh);
+                self.dirty |= topic::SOUND;
+            }
             Act::Connect(ssid, ask) => {
                 if ask {
                     self.st.drafts.insert(Field::WifiPassword, TextBox::default());
@@ -302,7 +343,7 @@ impl App {
             Act::Mute => {
                 self.st.sound.muted ^= true;
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
-                self.dirty |= topic::SOUND;
+                self.dirty |= topic::SOUND | topic::PILL;
             }
             Act::MuteApp(exe, on) => {
                 for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe == exe) {

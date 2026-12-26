@@ -93,6 +93,95 @@ pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
     scale(v, None, 1.0, on, Duration::ZERO)
 }
 
+/// Smooth compositor transition when a window opens, minimizes, or closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WinMove {
+    Open,
+    Minimize,
+    Close,
+}
+
+/// A lightweight frosted-glass card gliding smoothly in the GPU compositor between a window's
+/// screen bounds and its dock icon (zero CPU capture, zero stutter).
+pub fn window_ghost(gfx: &Rc<Gfx>, win_r: Rect, icon_r: Rect, dark: bool, kind: WinMove, time: Duration) -> Result<ContainerVisual> {
+    let c = &gfx.compositor;
+    let card = c.CreateSpriteVisual()?;
+    let geo = c.CreateRoundedRectangleGeometry()?;
+    let (w, h) = (win_r.w.max(20.0), win_r.h.max(20.0));
+    geo.SetSize(Vector2 { X: w, Y: h })?;
+    let r = (18.0_f32).min(w.min(h) * 0.12);
+    geo.SetCornerRadius(Vector2 { X: r, Y: r })?;
+    let clip = c.CreateGeometricClipWithGeometry(&geo)?;
+    card.SetSize(Vector2 { X: w, Y: h })?;
+    card.SetClip(&clip)?;
+    let fill = if dark { Color::WHITE.alpha(0.14) } else { Color::WHITE.alpha(0.40) };
+    card.SetBrush(&c.CreateColorBrushWithColor(ui_color(fill))?)?;
+    // Subtle luminous border around the ghost card so the motion reads crisply.
+    let rim_v = c.CreateShapeVisual()?;
+    rim_v.SetSize(Vector2 { X: w, Y: h })?;
+    let rim_geo = c.CreateRoundedRectangleGeometry()?;
+    rim_geo.SetSize(Vector2 { X: (w - 1.5).max(1.0), Y: (h - 1.5).max(1.0) })?;
+    rim_geo.SetOffset(Vector2 { X: 0.75, Y: 0.75 })?;
+    rim_geo.SetCornerRadius(Vector2 { X: r, Y: r })?;
+    let shape = c.CreateSpriteShapeWithGeometry(&rim_geo)?;
+    shape.SetStrokeThickness(1.5)?;
+    shape.SetStrokeBrush(&c.CreateColorBrushWithColor(ui_color(Color::WHITE.alpha(if dark { 0.34 } else { 0.70 })))?)?;
+    rim_v.Shapes()?.Append(&shape)?;
+    card.Children()?.InsertAtTop(&rim_v)?;
+
+    let root = c.CreateContainerVisual()?;
+    root.Children()?.InsertAtTop(&card)?;
+    card.SetCenterPoint(Vector3 { X: w * 0.5, Y: h * 0.5, Z: 0.0 })?;
+
+    let ease_out = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })?;
+    let ease_in = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 0.85, Y: 0.45 })?;
+    let icon_sx = (icon_r.w / w).clamp(0.03, 0.25);
+    let icon_sy = (icon_r.h / h).clamp(0.03, 0.25);
+    let ix = icon_r.cx() - w * 0.5;
+    let iy = icon_r.cy() - h * 0.5;
+
+    let anim = |target: &Visual, prop: &HSTRING, from: f32, to: f32, ease: &CubicBezierEasingFunction| -> Result<()> {
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, from)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, to, ease)?;
+        a.SetDuration(span(time))?;
+        target.StartAnimation(prop, &a)
+    };
+    let fade_kf = |target: &Visual, keys: &[(f32, f32)]| -> Result<()> {
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        for &(t, val) in keys {
+            a.InsertKeyFrameWithEasingFunction(t, val, &ease_out)?;
+        }
+        a.SetDuration(span(time))?;
+        target.StartAnimation(h!("Opacity"), &a)
+    };
+
+    let cv: Visual = card.cast()?;
+    match kind {
+        WinMove::Open => {
+            anim(&cv, h!("Offset.X"), ix, win_r.x, &ease_out)?;
+            anim(&cv, h!("Offset.Y"), iy, win_r.y, &ease_out)?;
+            anim(&cv, h!("Scale.X"), icon_sx, 1.0, &ease_out)?;
+            anim(&cv, h!("Scale.Y"), icon_sy, 1.0, &ease_out)?;
+            fade_kf(&cv, &[(0.0, 0.0), (0.28, 0.72), (1.0, 0.0)])?;
+        }
+        WinMove::Minimize => {
+            anim(&cv, h!("Offset.X"), win_r.x, ix, &ease_in)?;
+            anim(&cv, h!("Offset.Y"), win_r.y, iy, &ease_in)?;
+            anim(&cv, h!("Scale.X"), 1.0, icon_sx, &ease_in)?;
+            anim(&cv, h!("Scale.Y"), 1.0, icon_sy, &ease_in)?;
+            fade_kf(&cv, &[(0.0, 0.65), (0.65, 0.45), (1.0, 0.0)])?;
+        }
+        WinMove::Close => {
+            card.SetOffset(Vector3 { X: win_r.x, Y: win_r.y, Z: 0.0 })?;
+            anim(&cv, h!("Scale.X"), 1.0, 0.88, &ease_in)?;
+            anim(&cv, h!("Scale.Y"), 1.0, 0.88, &ease_in)?;
+            fade_kf(&cv, &[(0.0, 0.58), (1.0, 0.0)])?;
+        }
+    }
+    Ok(root)
+}
+
 /// Round light, fading towards its rim.
 fn light(c: &Compositor, col: Color) -> Result<CompositionRadialGradientBrush> {
     let b = c.CreateRadialGradientBrush()?;

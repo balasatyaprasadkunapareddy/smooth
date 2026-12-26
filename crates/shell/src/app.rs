@@ -77,6 +77,8 @@ pub enum Tick {
     Restyle,
     Display,
     Trim,
+    /// Drive GPU Liquid Glass SDF refraction while panels are actively springing.
+    Liquid,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
 }
@@ -146,6 +148,7 @@ pub struct App {
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
     lister: wins::Lister,
+    win_rects: HashMap<isize, Rect>,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
@@ -253,6 +256,7 @@ impl App {
             timers: vec![],
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
+            win_rects: HashMap::new(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
             agents_at: None,
@@ -410,6 +414,15 @@ impl App {
         }
         let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
         self.take_off();
+        let paused = self.game || !self.visible;
+        let mut anim = false;
+        for s in &mut self.screens {
+            s.sync_liquid(&self.st, paused);
+            anim |= s.liquid_animating();
+        }
+        if anim && !paused {
+            self.after(Tick::Liquid, 8);
+        }
         if std::mem::take(&mut self.reveal) {
             if let Some((n, slot)) = self.front() {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
@@ -504,6 +517,14 @@ impl App {
                 }
                 if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Quick(Quick::Main))) && !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
                     let _ = self.to.light.send(power::Cmd::Refresh);
+                    let loc = util::location_on();
+                    let night = util::night_light_on();
+                    let bat = power::battery();
+                    let mode = power::mode();
+                    if loc != self.st.location_on || night != self.st.night_light_on || bat != self.st.battery || mode != self.st.mode {
+                        (self.st.location_on, self.st.night_light_on, self.st.battery, self.st.mode) = (loc, night, bat, mode);
+                        self.dirty |= topic::POWER | topic::VIEW;
+                    }
                 }
                 let media_tick = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home || p.what == What::Quick(Quick::Media)) || (self.st.pill() == Pill::Media && self.st.track.as_ref().is_some_and(|t| t.playing));
                 self.dirty |= topic::TIMER | if media_tick { topic::MEDIA } else { 0 };
@@ -634,6 +655,17 @@ impl App {
                     self.thin_out();
                     self.gfx.trim();
                     util::give_back();
+                }
+            }
+            Tick::Liquid => {
+                let paused = self.game || !self.visible;
+                let mut anim = false;
+                for s in &mut self.screens {
+                    s.sync_liquid(&self.st, paused);
+                    anim |= s.liquid_animating();
+                }
+                if anim && !paused {
+                    self.after(Tick::Liquid, 8);
                 }
             }
             Tick::TrayClick => self.tray_click = None,
@@ -1210,33 +1242,93 @@ impl App {
         if tasks != st.tasks || list != st.wins {
             self.dirty |= topic::APPS;
         }
-        // App open & close icon animations: detect gained/lost windows per app.
-        let mut gained: Vec<String> = vec![];
-        let mut closed: Vec<String> = vec![];
-        if !st.tasks.is_empty() {
-            for t in &tasks {
-                let before = st.tasks.iter().find(|o| o.id == t.id).map_or(0, |o| o.windows.len());
-                if t.windows.len() > before {
-                    gained.push(t.id.clone());
-                } else if t.windows.len() < before {
-                    closed.push(t.id.clone());
-                }
+        // App open, minimize, restore & close animations (dock icon + GPU compositor ghost card).
+        let mut gained: Vec<(String, Rect)> = vec![];
+        let mut restored: Vec<(String, Rect)> = vec![];
+        let mut minimized: Vec<(String, Rect)> = vec![];
+        let mut closed: Vec<(String, Rect)> = vec![];
+        let mut next_rects: HashMap<isize, Rect> = HashMap::with_capacity(list.len());
+        let first_pass = st.wins.is_empty();
+        for w in &list {
+            let id = owner[&w.hwnd].clone();
+            let cur_rect = if !w.minimized {
+                wins::frame(w.hwnd).or_else(|| self.win_rects.get(&w.hwnd).copied())
+            } else {
+                self.win_rects.get(&w.hwnd).copied()
+            };
+            if let Some(r) = cur_rect {
+                next_rects.insert(w.hwnd, r);
             }
-            for old in &st.tasks {
-                if !old.windows.is_empty() && !tasks.iter().any(|t| t.id == old.id && !t.windows.is_empty()) && !closed.contains(&old.id) {
-                    closed.push(old.id.clone());
+            if first_pass {
+                continue;
+            }
+            match st.wins.iter().find(|o| o.hwnd == w.hwnd) {
+                None => {
+                    if let Some(r) = cur_rect {
+                        gained.push((id, r));
+                    } else {
+                        gained.push((id, Rect::default()));
+                    }
+                }
+                Some(old) if old.minimized && !w.minimized => {
+                    if let Some(r) = cur_rect {
+                        restored.push((id, r));
+                    }
+                }
+                Some(old) if !old.minimized && w.minimized => {
+                    if let Some(r) = self.win_rects.get(&w.hwnd).copied().or(cur_rect) {
+                        minimized.push((id, r));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !first_pass {
+            for old in &st.wins {
+                if !list.iter().any(|w| w.hwnd == old.hwnd) {
+                    if let Some(id) = st.owner.get(&old.hwnd).cloned() {
+                        let r = self.win_rects.get(&old.hwnd).copied().unwrap_or_default();
+                        closed.push((id, r));
+                    }
                 }
             }
         }
+        self.win_rects = next_rects;
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
-        for id in closed {
+        for (id, r) in closed {
             self.poke(&id, Poke::Dip);
+            if r.w > 40.0 {
+                for s in &mut self.screens {
+                    s.ghost(&self.st, self.motion, &id, r, smooth_compose::play::WinMove::Close);
+                }
+            }
         }
-        for id in gained {
-            // Skip hopping if our own launch animation is already bouncing it.
+        for (id, r) in minimized {
+            self.poke(&id, Poke::Dip);
+            if r.w > 40.0 {
+                for s in &mut self.screens {
+                    s.ghost(&self.st, self.motion, &id, r, smooth_compose::play::WinMove::Minimize);
+                }
+            }
+        }
+        for (id, r) in restored {
+            self.poke(&id, Poke::Hop(crate::surface::STEP * 1.4));
+            if r.w > 40.0 {
+                for s in &mut self.screens {
+                    s.ghost(&self.st, self.motion, &id, r, smooth_compose::play::WinMove::Open);
+                }
+            }
+        }
+        for (id, r) in gained {
+            // Smooth double-bounce when any new app window opens.
             if !self.starting.iter().any(|s| s.0 == id) {
-                self.poke(&id, Poke::Hop(crate::surface::STEP));
+                self.poke(&id, Poke::Hop(LEAP * 0.85));
+            }
+            if r.w > 40.0 {
+                for s in &mut self.screens {
+                    s.ghost(&self.st, self.motion, &id, r, smooth_compose::play::WinMove::Open);
+                }
             }
         }
         self.activated();
@@ -1475,6 +1567,9 @@ impl App {
             What::Quick(q) => {
                 self.st.mode = power::mode();
                 self.st.plans = power::plans();
+                self.st.battery = power::battery();
+                self.st.location_on = util::location_on();
+                self.st.night_light_on = util::night_light_on();
                 let _ = self.to.light.send(power::Cmd::Refresh);
                 match q {
                     Quick::Wifi | Quick::Bluetooth => {
@@ -1542,6 +1637,7 @@ impl App {
         if self.shown.menu.take().is_some() {
             self.focus = None;
             self.dirty |= topic::VIEW;
+            self.after(Tick::Liquid, 8);
         }
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
@@ -1550,6 +1646,7 @@ impl App {
         self.focus = None;
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;
+        self.after(Tick::Liquid, 8);
         if !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 if wins::foreground() != h {

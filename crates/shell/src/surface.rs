@@ -752,7 +752,7 @@ impl Surface {
     /// `anchor`: the point that stays while the glass grows.
     pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         let glass = Glass::new(cx.gfx, overlay)?;
-        if matches!(what, What::Menu(_)) {
+        if matches!(what, What::Menu(_) | What::Quick(crate::state::Quick::Wifi | crate::state::Quick::Bluetooth | crate::state::Quick::Sound)) {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;
