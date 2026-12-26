@@ -37,6 +37,7 @@ pub mod g {
     pub const RIGHT: char = '\u{E76C}';
     pub const LEFT: char = '\u{E76B}';
     pub const DOWN: char = '\u{E70D}';
+    pub const UP: char = '\u{E70E}';
     pub const BACK: char = '\u{E72B}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const FILE: char = '\u{E8A5}';
@@ -86,7 +87,6 @@ pub mod g {
     pub const STOP: char = '\u{E71A}';
     pub const AIRPLANE: char = '\u{E709}';
     pub const CONTRAST: char = '\u{E793}';
-    pub const UP: char = '\u{E70E}';
     pub const NOTE: char = '\u{EC4F}';
     pub const BELL_OFF: char = '\u{E7ED}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
@@ -275,15 +275,18 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
         self.spot(r, label, q, act)
     }
-    pub fn toggle(&mut self, r: Rect, on: bool, label: &str, act: Act) {
-        let t = rect(r.right() - 44.0, r.cy() - 12.5, 44.0, 25.0);
+    /// The whole row is interactive. Padding positions only the switch itself.
+    pub fn toggle(&mut self, r: Rect, pad: f32, radius: f32, on: bool, label: &str, act: Act) {
+        self.draw_toggle(r, pad, on);
+        self.spot(r, label, radius, act).role = Role::Toggle(on);
+    }
+    fn draw_toggle(&self, r: Rect, pad: f32, on: bool) {
+        let t = rect(r.right() - pad - 44.0, r.cy() - 12.5, 44.0, 25.0);
         self.p.fill(t, 12.5, if on { self.c.accent } else { self.c.track });
         self.p.stroke(t, 12.5, 1.0, if on { Color::WHITE.alpha(0.28) } else { self.c.card_rim() });
         let x = if on { t.right() - 12.5 } else { t.x + 12.5 };
         // Liquid glass pill knob with crisp specular highlight.
         self.p.circle(x, t.cy(), 9.2, if on { self.c.on_accent } else { self.c.dim.mix(Color::WHITE, 0.25) });
-        let s = self.spot(r, label, 12.0, act);
-        s.role = Role::Toggle(on);
     }
     /// A thick liquid glass slider with an icon inside.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) {

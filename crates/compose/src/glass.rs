@@ -241,13 +241,17 @@ impl Glass {
         let c = &self.gfx.compositor;
         match &s.backdrop {
             Backdrop::Live => {
-                // Native GPU compositor blur + vivid optical vibrancy: zero lag, zero tearing, silky 120Hz+.
-                let sat = if p.dark { 1.62 } else { 1.68 };
-                let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, sat);
-                let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
-                brush.SetSourceParameter(h!("behind"), &c.CreateHostBackdropBrush()?)?;
-                self.backdrop.SetBrush(&brush)?;
+                if let Ok(behind) = c.CreateHostBackdropBrush() {
+                    // Native GPU compositor blur + vivid optical vibrancy: zero lag, zero tearing, silky 120Hz+.
+                    let sat = if p.dark { 1.62 } else { 1.68 };
+                    let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, sat);
+                    let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
+                    brush.SetSourceParameter(h!("behind"), &behind)?;
+                    self.backdrop.SetBrush(&brush)?;
+                } else {
+                    self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
+                }
             }
             Backdrop::Wallpaper(b) | Backdrop::Liquid(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,

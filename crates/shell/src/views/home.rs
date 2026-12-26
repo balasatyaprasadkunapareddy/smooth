@@ -212,16 +212,29 @@ fn media(ui: &mut Ui, r: Rect) {
         ui.text(&countdown(now as i64), times.cut_left(w), 10.8, 500, c.dim);
         ui.right(&countdown(t.duration as i64), times.cut_right(w), 10.8, 500, c.dim);
     }
-
     let keys = a.cut_bottom(38.0);
-    let m = keys.center(148.0, 38.0);
     use smooth_platform::media::Cmd;
+    transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+}
+
+pub(super) fn transport_keys(
+    ui: &mut Ui,
+    keys: Rect,
+    playing: bool,
+    prev: Option<smooth_platform::media::Cmd>,
+    toggle: Option<smooth_platform::media::Cmd>,
+    next: Option<smooth_platform::media::Cmd>,
+) {
+    let c = ui.c;
+    let m = keys.center(148.0, 38.0);
     let [p, k, n] = [0.0, 55.0, 110.0].map(|x| rect(m.x + x, m.y, 38.0, 38.0));
     let glass_btn = |ui: &mut Ui, btn: Rect, active: bool| {
         let fill = if active {
             if c.dark { smooth_core::color::Color::WHITE.alpha(0.24) } else { smooth_core::color::Color::WHITE.alpha(0.95) }
+        } else if c.dark {
+            smooth_core::color::Color::WHITE.alpha(0.10)
         } else {
-            if c.dark { smooth_core::color::Color::WHITE.alpha(0.10) } else { smooth_core::color::Color::WHITE.alpha(0.62) }
+            smooth_core::color::Color::WHITE.alpha(0.62)
         };
         let rim = if active {
             if c.dark { c.specular() } else { smooth_core::color::Color::BLACK.alpha(0.12) }
@@ -233,21 +246,22 @@ fn media(ui: &mut Ui, r: Rect) {
         ui.p.fill(btn, btn.h / 2.0, fill);
         ui.p.stroke(btn, btn.h / 2.0, 1.0, rim);
     };
-    if t.can_prev {
+    if let Some(cmd) = prev {
         let pr = p.center(32.0, 32.0);
         glass_btn(ui, pr, false);
         ui.p.icon(g::PREV, pr, 13.0, c.text);
-        ui.spot(pr, tr("Previous"), 16.0, Act::Media(Cmd::Prev));
+        ui.spot(pr, tr("Previous"), 16.0, Act::Media(cmd));
     }
-    // Signature luminous Liquid Glass Play/Pause orb.
-    glass_btn(ui, k, true);
-    ui.p.icon(if t.playing { g::PAUSE } else { g::PLAY }, k, 15.0, if c.dark { smooth_core::color::Color::WHITE } else { smooth_core::color::rgb(0x131318) });
-    ui.spot(k, if t.playing { tr("Pause") } else { tr("Play") }, 19.0, Act::Media(Cmd::Toggle));
-    if t.can_next {
+    if let Some(cmd) = toggle {
+        glass_btn(ui, k, true);
+        ui.p.icon(if playing { g::PAUSE } else { g::PLAY }, k, 15.0, if c.dark { smooth_core::color::Color::WHITE } else { smooth_core::color::rgb(0x131318) });
+        ui.spot(k, if playing { tr("Pause") } else { tr("Play") }, 19.0, Act::Media(cmd));
+    }
+    if let Some(cmd) = next {
         let nr = n.center(32.0, 32.0);
         glass_btn(ui, nr, false);
         ui.p.icon(g::NEXT, nr, 13.0, c.text);
-        ui.spot(nr, tr("Next"), 16.0, Act::Media(Cmd::Next));
+        ui.spot(nr, tr("Next"), 16.0, Act::Media(cmd));
     }
 }
 
