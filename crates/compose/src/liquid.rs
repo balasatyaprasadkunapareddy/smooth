@@ -800,12 +800,20 @@ fn gpu_loop(mut boxed: SendBox<GpuPipeline>, shared: Arc<Shared>) {
     let mut local_shapes = Vec::with_capacity(MAX_SHAPES);
     let mut last_frame = Instant::now() - Duration::from_secs(1);
     let mut pending_blur = false;
+    let mut idle_wait = Duration::ZERO;
     loop {
         let (scale, dark, strength, paused, dirty, animating) = {
             let mut st = match shared.mu.lock() {
                 Ok(g) => g,
                 Err(_) => break,
             };
+            if !idle_wait.is_zero() && !st.stop && !st.dirty && !st.paused && !st.shapes.is_empty() {
+                let Ok((g, _)) = shared.cv.wait_timeout_while(st, idle_wait, |s| !s.stop && !s.dirty && !s.paused && !s.shapes.is_empty()) else {
+                    return;
+                };
+                st = g;
+            }
+            idle_wait = Duration::ZERO;
             while !st.stop && (st.paused || st.shapes.is_empty()) {
                 let Ok(g) = shared.cv.wait(st) else { return };
                 st = g;
@@ -825,15 +833,8 @@ fn gpu_loop(mut boxed: SendBox<GpuPipeline>, shared: Arc<Shared>) {
         // Keep textures alive (compiler check).
         let _ = (&pipe.blur_a_tex, &pipe.blur_b_tex);
 
-        // Adaptive frame pacing: silky ~120 Hz during active animations, gentle ~30 Hz for idle updates.
-        let min_gap = if animating { Duration::from_millis(8) } else { Duration::from_millis(32) };
-        let since = last_frame.elapsed();
-        if !dirty && since < min_gap {
-            thread::sleep((min_gap - since).min(Duration::from_millis(24)));
-        }
-
-        // Sleep deeply when static; wake immediately on shape morphs/animations.
-        let timeout = if animating || dirty || !pipe.has_frame { 4 } else { 250 };
+        // Poll with a short timeout (non-blocking when idle) so shape updates wake immediately via `cv`.
+        let timeout = if animating || dirty || !pipe.has_frame { 4 } else { 0 };
         let got_frame = pipe.acquire(timeout);
         if got_frame && pipe.has_frame {
             pending_blur = true;
@@ -846,10 +847,18 @@ fn gpu_loop(mut boxed: SendBox<GpuPipeline>, shared: Arc<Shared>) {
         if blur_ready && (got_frame || dirty) {
             pipe.render_liquid(&local_shapes, scale, dark, strength);
             last_frame = Instant::now();
-        } else if pipe.dup.is_none() {
-            // Back off gently when duplication isn't available (lock screen, UAC, mode switch).
-            thread::sleep(Duration::from_millis(250));
         }
+        // Interruptible pacing/backoff on the condition variable instead of blocking inside DXGI or sleep.
+        let min_gap = if animating { Duration::from_millis(8) } else { Duration::from_millis(32) };
+        idle_wait = if pipe.dup.is_none() {
+            Duration::from_millis(250)
+        } else if animating && !got_frame {
+            Duration::from_millis(4)
+        } else if got_frame {
+            min_gap.saturating_sub(last_frame.elapsed())
+        } else {
+            min_gap
+        };
     }
 }
 
