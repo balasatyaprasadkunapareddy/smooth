@@ -10,6 +10,43 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 > **State: 0.5, early.** It runs, and it is careful with your taskbar, but it is young, so expect
 > rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
+## Liquid Glass + Improved UI (This Fork)
+
+This fork builds on [fursonek/smooth](https://github.com/fursonek/smooth) (v0.5.0, GPL-3.0) with a real GPU-only **Liquid Glass** shader, an upgraded iOS-inspired wide **Control Center**, smoother gestures and animations, and targeted bug fixes.
+
+### Bugs in the base version & fixes made
+
+| Base version issue | Fix in this fork |
+|---|---|
+| **Blank taskbar after fullscreen video (e.g. VLC) → Desktop/Home** — `look_around()` checked both `front` and stale un-minimized `top`, `is_fullscreen_window()` did not exclude `Shell_SecondaryTrayWnd`, and `Tick::Reveal` refused to show the bar while `covered` was set. | Added `wins::is_desktop()` and `wins::monitor_of()`, excluded `Shell_SecondaryTrayWnd`, trusted the active foreground window on its own monitor, never hid the bar over the desktop shell (`Win+D`), and allowed edge-reveal outside fullscreen games (`self.game`). |
+| **No quick 1-click return to the default Windows taskbar** — `"Replace the taskbar"` was only inside *Settings → General*. | Added a 1-click **`Default taskbar` / `Replace the taskbar`** toggle in both the bar right-click menu (`Menu::Bar`) and *Control Center → Power*. |
+| **Stale / missing live OS tile states** — toggles such as Location, Night light, and Airplane mode could appear out of sync with Windows. | Added live Windows OS state checks (`location_on`, `night_light_on`, `airplane_on`, battery saver) refreshed immediately on open and every second while open. |
+| **Delayed track-change updates (~5 s)** — the pill lagged when a song ended automatically. | Improved track-change detection and fast follow-up refreshes on skip/end events. |
+| **Delayed Instant Mute/Unmute & Light Mode contrast** — toggling Silent → Sound felt sluggish and Light Mode glass looked flat compared to Dark Mode. | Fixed instant Silent ↔ Sound sync and overhauled Light Mode opacity, saturation, and white bevel rims to match Dark Mode depth. |
+| **Liquid Glass idle wake-up stall (up to 250 ms)** — `AcquireNextFrame(250)` could block condvar notifications from shape updates. | Switched idle capture to a non-blocking poll (`0` / `4 ms`) with interruptible `cv.wait_timeout_while(...)` pacing so panels wake in `< 1 ms`. |
+| **Wasted GPU/CPU work on cursor-only desktop frames** — DXGI wakes up on hardware cursor movement with no changed pixels. | Skipped cursor-only frames (`LastPresentTime == 0 && AccumulatedFrames == 0`), added union-bbox early-out in `ps_liquid`, adaptive `120 Hz` animating / `30 Hz` idle pacing, and `opt-level = 3` fat-LTO builds (`0` warnings). |
+| **No horizontal swipe or split connectivity toggles** — clicking Wi-Fi/Bluetooth always opened the popup and Control Center lacked touchpad horizontal page sliding. | Split the Wi-Fi & Bluetooth pills seamlessly (left circular orb toggles ON/OFF directly, right text opens the pop-up) and added `WM_MOUSEHWHEEL` two-finger horizontal swipe with cooldown debounce. |
+| **Pagination dot accessibility labels** — dots were labeled `"Edit"`. | Fixed labels to `"Quick settings"` / `"In the background"`. |
+
+### Key upgrades added
+- **GPU-only Liquid Glass (`glass = "liquid"`):** DXGI Desktop Duplication + HLSL 2D SDF Snell's-law refraction, balanced corner bending, subtle RGB chromatic dispersion, dual-layer Fresnel caustics, interior dome sheen, and micro-drift — pinned strictly to the monitor's own DXGI adapter so hybrid laptops keep the discrete GPU asleep (**0% RTX 5050** verified).
+- **Wide landscape Control Center (`756 × 398`):** live status strip, **Edit** tile organizer (add/remove/reorder 16 Windows-native tiles), horizontal silk-white Brightness & Volume pill sliders, square Now Playing + Connected Devices tiles, and Background tray page.
+- **Floating side-by-side Liquid Glass pop-ups:** Wi-Fi (active `WlanScan` + Refresh), Bluetooth, and Sound pop-ups with bouncy spring zoom-in/out animations, plus a separate **Now Playing (`Quick::Media`)** pop-up centered over Control Center with a **bent backward-sweeping sunray playhead glow**.
+- **Clean, outline-free Control Center:** removed boxy hover borders, added 3-stop dome shading inside capsules/orbs/sliders, **right-column-only clipped sliding** (`Page::slide_body`), **animated toggle symbols** (spring pop + subtle twist + ripple over the actual glyph), and **GPU window ghost cards** for open/minimize/close transitions.
+- **Upstream sync:** merged all Smooth **v0.5.0** features and fixes while preserving every custom upgrade.
+
+### Known trade-off
+- In **`glass = "liquid"`** mode, Smooth sets `WDA_EXCLUDEFROMCAPTURE` to prevent Desktop Duplication from capturing itself (feedback smear), which hides the bar from Windows screenshots (`Win+Shift+S`, PrintScreen, Snipping Tool). Switch to **`glass = "live"`** when you want the bar visible in screenshots.
+
+### Tested system configuration
+- **OS:** Microsoft Windows 11 Home Single Language (Build 26300)
+- **CPU:** 13th Gen Intel(R) Core(TM) i5-13450HX
+- **RAM:** 16 GB
+- **GPUs:** Intel(R) UHD Graphics (integrated, primary display) + NVIDIA GeForce RTX 5050 Laptop GPU
+- **Display:** 1920 × 1200 @ 165 Hz
+
+---
+
 ## What it does
 
 **The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
