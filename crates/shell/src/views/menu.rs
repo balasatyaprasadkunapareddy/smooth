@@ -93,6 +93,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
                 None,
+                i(
+                    g::SCREEN,
+                    if st.cfg.general.replace_taskbar { tr("Default taskbar") } else { tr("Replace the taskbar") },
+                    Act::Set(std::rc::Rc::new(|c| c.general.replace_taskbar ^= true)),
+                ),
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,

@@ -109,7 +109,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Wifi | Quick::Bluetooth => (W, 440.0_f32.min(ctx.h - 24.0)),
         Quick::Tray => (W, (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0).min(ctx.h - 24.0)),
         Quick::Sound => (W, (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0 + 48.0).min(640.0).min(ctx.h - 24.0)),
-        Quick::Power => (W, (PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0).min(ctx.h - 24.0)),
+        Quick::Power => (W, (PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0 + 44.0).min(ctx.h - 24.0)),
         Quick::Media => (W, 596.0_f32.min(ctx.h - 24.0)),
         Quick::Edit => (W_EDIT, 560.0_f32.min(ctx.h - 24.0)),
     }
@@ -989,6 +989,9 @@ fn power(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_top(8.0);
     ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+    a.cut_top(8.0);
+    let tb_lbl = if st.cfg.general.replace_taskbar { tr("Default taskbar") } else { tr("Replace the taskbar") };
+    ui.button(a.cut_top(36.0), Some(g::SCREEN), tb_lbl, Kind::Normal, Act::Set(Rc::new(|c| c.general.replace_taskbar ^= true)));
 }
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
