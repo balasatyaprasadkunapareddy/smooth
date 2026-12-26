@@ -174,9 +174,9 @@ pub fn window_ghost(gfx: &Rc<Gfx>, win_r: Rect, icon_r: Rect, dark: bool, kind: 
         }
         WinMove::Close => {
             card.SetOffset(Vector3 { X: win_r.x, Y: win_r.y, Z: 0.0 })?;
-            anim(&cv, h!("Scale.X"), 1.0, 0.88, &ease_in)?;
-            anim(&cv, h!("Scale.Y"), 1.0, 0.88, &ease_in)?;
-            fade_kf(&cv, &[(0.0, 0.58), (1.0, 0.0)])?;
+            anim(&cv, h!("Scale.X"), 1.0, 0.94, &ease_in)?;
+            anim(&cv, h!("Scale.Y"), 1.0, 0.94, &ease_in)?;
+            fade_kf(&cv, &[(0.0, 0.28), (1.0, 0.0)])?;
         }
     }
     Ok(root)

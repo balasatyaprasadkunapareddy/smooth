@@ -607,7 +607,8 @@ impl Liquid {
     pub fn new(compositor: &Compositor, monitor: HMONITOR, w: u32, h: u32, scale: f32, dark: bool, strength: f32) -> Result<Liquid> {
         let (adapter, output, adapter_name, ow, oh) = find_adapter_for_monitor(monitor)?;
         let (w, h) = (w.max(1).min(ow), h.max(1).min(oh));
-        let (bw, bh) = ((w / 2).max(1), (h / 2).max(1));
+        // Quarter-res blur pyramid: 4x less blur VRAM & 4x less Intel UHD shader work, silkier frost.
+        let (bw, bh) = ((w / 4).max(1), (h / 4).max(1));
 
         let compile = load_d3dcompile()?;
         let vs_bin = compile_shader(compile, b"vs_main\0", b"vs_5_0\0")?;
@@ -801,6 +802,7 @@ fn gpu_loop(mut boxed: SendBox<GpuPipeline>, shared: Arc<Shared>) {
     let mut last_frame = Instant::now() - Duration::from_secs(1);
     let mut pending_blur = false;
     let mut idle_wait = Duration::ZERO;
+    let mut backoff = Duration::from_millis(32);
     loop {
         let (scale, dark, strength, paused, dirty, animating) = {
             let mut st = match shared.mu.lock() {
@@ -849,15 +851,21 @@ fn gpu_loop(mut boxed: SendBox<GpuPipeline>, shared: Arc<Shared>) {
             last_frame = Instant::now();
         }
         // Interruptible pacing/backoff on the condition variable instead of blocking inside DXGI or sleep.
+        // Ramps gently (32 -> 64 -> 120 -> 250 ms) on a static desktop to slash CPU wake-ups & battery draw.
         let min_gap = if animating { Duration::from_millis(8) } else { Duration::from_millis(32) };
         idle_wait = if pipe.dup.is_none() {
-            Duration::from_millis(250)
+            backoff = Duration::from_millis(250);
+            backoff
         } else if animating && !got_frame {
+            backoff = Duration::from_millis(32);
             Duration::from_millis(4)
-        } else if got_frame {
+        } else if got_frame || dirty {
+            backoff = Duration::from_millis(32);
             min_gap.saturating_sub(last_frame.elapsed())
         } else {
-            min_gap
+            let wait = backoff;
+            backoff = (backoff * 2).min(Duration::from_millis(250));
+            wait
         };
     }
 }

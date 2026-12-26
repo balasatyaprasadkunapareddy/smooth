@@ -144,6 +144,7 @@ pub struct Overlay {
     style: GlassStyle,
     wall: Option<Layer>,
     liquid: Option<Liquid>,
+    shot_freeze: bool,
     lens: Lens,
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
@@ -212,6 +213,7 @@ impl Overlay {
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
             wall: None,
             liquid: None,
+            shot_freeze: false,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
             thumbs_at: None,
@@ -272,6 +274,7 @@ impl Overlay {
             }
         } else {
             if self.liquid.take().is_some() {
+                self.shot_freeze = false;
                 win::exclude_from_capture(self.show, false);
             }
             match wall {
@@ -323,8 +326,30 @@ impl Overlay {
                 push(&mut shapes, s);
             }
         }
-        let off = paused || self.side == Side::Gone || shapes.is_empty();
+        let off = paused || self.shot_freeze || self.side == Side::Gone || shapes.is_empty();
         liq.update(&shapes, self.scale, st.pal.dark, st.cfg.look.tint, off);
+    }
+
+    /// Freeze Liquid Glass on its last crisp frame and expose the bar to Snipping Tool (`ms-screenclip:`).
+    pub fn screenshot_begin(&mut self, st: &State) {
+        if self.liquid.is_some() && !self.shot_freeze {
+            self.shot_freeze = true;
+            self.sync_liquid(st, true);
+            win::exclude_from_capture(self.show, false);
+        }
+    }
+    /// Step 1 of restoring live Liquid Glass: re-hide from Desktop Duplication before DWM captures again.
+    pub fn screenshot_hide(&mut self) {
+        if self.liquid.is_some() && self.shot_freeze {
+            win::exclude_from_capture(self.show, true);
+        }
+    }
+    /// Step 2 of restoring live Liquid Glass after DWM has applied `WDA_EXCLUDEFROMCAPTURE`.
+    pub fn screenshot_resume(&mut self, st: &State) {
+        if self.shot_freeze {
+            self.shot_freeze = false;
+            self.sync_liquid(st, false);
+        }
     }
 
     /// True while any glass visual is mid-spring so Liquid refraction tracks it smoothly.
@@ -1017,6 +1042,10 @@ impl Overlay {
             return;
         }
         let k = self.scale;
+        // Skip tiny transient dialogs/popups so closing them never flashes over the bar.
+        if desktop_rect.w < 140.0 * k || desktop_rect.h < 90.0 * k {
+            return;
+        }
         let local = rect(desktop_rect.x - self.m.x as f32, desktop_rect.y - self.m.y as f32, desktop_rect.w, desktop_rect.h);
         // Only animate on the monitor containing the window's centre.
         if local.cx() < 0.0 || local.cx() >= self.m.w as f32 || local.cy() < 0.0 || local.cy() >= self.m.h as f32 {
@@ -1033,11 +1062,29 @@ impl Overlay {
             .unwrap_or_else(|| apps.rect.center(32.0, 32.0));
         let icon_px = px(icon_dip, k);
         let time = match kind {
-            smooth_compose::play::WinMove::Open => Duration::from_millis(240),
-            smooth_compose::play::WinMove::Minimize => Duration::from_millis(230),
-            smooth_compose::play::WinMove::Close => Duration::from_millis(190),
+            smooth_compose::play::WinMove::Open => Duration::from_millis(220),
+            smooth_compose::play::WinMove::Minimize => Duration::from_millis(210),
+            smooth_compose::play::WinMove::Close => Duration::from_millis(160),
         };
         if let Ok(v) = smooth_compose::play::window_ghost(&self.gfx, local, icon_px, st.pal.dark, kind, time) {
+            // Clip ghost strictly clear of the taskbar strip so it never flashes or glitches over dock icons.
+            if let Ok(clip) = self.gfx.compositor.CreateInsetClip() {
+                let strip = (layout::STRIP * k).round();
+                if st.cfg.bar.edge == Edge::Bottom {
+                    let _ = clip.SetBottomInset(strip);
+                } else {
+                    let _ = clip.SetTopInset(strip);
+                }
+                let _ = v.SetSize(windows_numerics::Vector2 { X: self.m.w as f32, Y: self.m.h as f32 });
+                let _ = v.SetClip(&clip);
+            }
+            // Cap concurrent ghost cards when closing bursts of windows.
+            while self.ghosts.len() >= 4 {
+                if let Some((old, _)) = self.ghosts.first().cloned() {
+                    let _ = self.panels.Children().and_then(|c| c.Remove(&old));
+                    self.ghosts.remove(0);
+                }
+            }
             if self.panels.Children().and_then(|c| c.InsertAtTop(&v)).is_ok() {
                 self.ghosts.push((v, Instant::now() + time));
             }

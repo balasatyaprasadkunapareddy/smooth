@@ -409,10 +409,14 @@ impl App {
                 self.expect();
                 self.close(false);
                 let shot = u.starts_with("ms-screenclip:");
+                if shot {
+                    // Freeze the rendered Liquid Glass frame and expose the bar to Snipping Tool.
+                    self.begin_screenshot();
+                }
                 util::thread("open", move || {
                     if shot {
-                        // Our own panel should not be in the picture.
-                        std::thread::sleep(Duration::from_millis(350));
+                        // Let Quick Settings finish closing and Liquid freeze before Snipping Tool captures.
+                        std::thread::sleep(Duration::from_millis(400));
                     }
                     util::open(&u);
                 });

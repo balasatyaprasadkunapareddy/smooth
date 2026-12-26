@@ -191,6 +191,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
         What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
+        What::Quick(Quick::Wifi | Quick::Bluetooth | Quick::Sound | Quick::Power | Quick::Edit | Quick::Tray) => 32.0,
         _ => 28.0,
     }
 }

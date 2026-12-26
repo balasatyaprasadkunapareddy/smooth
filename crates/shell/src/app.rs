@@ -81,6 +81,12 @@ pub enum Tick {
     Trim,
     /// Drive GPU Liquid Glass SDF refraction while panels are actively springing.
     Liquid,
+    /// Freeze Liquid Glass (after closing panels) and expose the bar to `ms-screenclip:`.
+    ShotExpose,
+    /// Restore `WDA_EXCLUDEFROMCAPTURE` after taking a screenshot with `ms-screenclip:`.
+    ShotEnd,
+    /// Unfreeze GPU Liquid Glass after DWM has re-applied `WDA_EXCLUDEFROMCAPTURE`.
+    ShotResume,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
@@ -215,6 +221,8 @@ pub struct App {
     pub shots: smooth_core::stash::ShotOffers,
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
+    /// True while a screenshot launched from Smooth temporarily exposes the Liquid Glass bar.
+    shot_capturing: bool,
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
@@ -313,6 +321,7 @@ impl App {
             flight: None,
             shots: Default::default(),
             sketch: None,
+            shot_capturing: false,
             taking: None,
             reveal: false,
             apps_at: None,
@@ -686,6 +695,27 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
+            Tick::ShotExpose => {
+                if self.shot_capturing {
+                    for s in &mut self.screens {
+                        s.screenshot_begin(&self.st);
+                    }
+                }
+            }
+            Tick::ShotEnd => {
+                if std::mem::take(&mut self.shot_capturing) {
+                    for s in &mut self.screens {
+                        s.screenshot_hide();
+                    }
+                    // Give DWM a few compose frames to apply WDA_EXCLUDEFROMCAPTURE before resuming capture.
+                    self.after(Tick::ShotResume, 80);
+                }
+            }
+            Tick::ShotResume => {
+                for s in &mut self.screens {
+                    s.screenshot_resume(&self.st);
+                }
+            }
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -731,6 +761,9 @@ impl App {
             }
             Ev::Shell(code, h) => self.shell(code, h),
             Ev::Clipboard => {
+                if self.shot_capturing {
+                    self.after(Tick::ShotEnd, 450);
+                }
                 if self.st.cfg.feeds.clipboard {
                     let _ = self.to.clips.send(());
                 }
@@ -1393,8 +1426,12 @@ impl App {
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         for (id, r) in closed {
-            self.poke(&id, Poke::Dip);
-            if r.w > 40.0 {
+            // Only dip the icon if it remains on the bar (pinned or has another window);
+            // dipping an icon that is simultaneously fading out causes a visual glitch.
+            if self.st.tasks.iter().any(|t| t.id == id) {
+                self.poke(&id, Poke::Dip);
+            }
+            if r.w > 140.0 && r.h > 90.0 {
                 for s in &mut self.screens {
                     s.ghost(&self.st, self.motion, &id, r, smooth_compose::play::WinMove::Close);
                 }
@@ -1435,6 +1472,14 @@ impl App {
         }
     }
 
+    /// Freeze Liquid Glass and temporarily expose the bar so `ms-screenclip:` captures it.
+    pub fn begin_screenshot(&mut self) {
+        self.shot_capturing = true;
+        // Wait for Quick Settings pop-out to finish before freezing & exposing the bar.
+        self.after(Tick::ShotExpose, 260);
+        // Safety fallback if the user cancels Snipping Tool with Esc.
+        self.after(Tick::ShotEnd, 15_000);
+    }
     /// Step aside on screens where something covers everything; let go of the keys during games.
     pub fn look_around(&mut self) {
         let front = wins::foreground();

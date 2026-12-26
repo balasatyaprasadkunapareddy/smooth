@@ -106,19 +106,25 @@ fn enabled_tiles(st: &State) -> Vec<String> {
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     match q {
         Quick::Main => (W_MAIN.min(ctx.w - 24.0), H_MAIN.min(ctx.h - 24.0)),
-        Quick::Wifi | Quick::Bluetooth => (W, 440.0_f32.min(ctx.h - 24.0)),
+        Quick::Wifi | Quick::Bluetooth => (368.0, 412.0_f32.min(ctx.h - 24.0)),
         Quick::Tray => (W, (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0).min(ctx.h - 24.0)),
-        Quick::Sound => (W, (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0 + 48.0).min(640.0).min(ctx.h - 24.0)),
-        Quick::Power => (W, (PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0 + 44.0).min(ctx.h - 24.0)),
+        Quick::Sound => (368.0, (20.0 * 2.0 + 42.0 + 30.0 + st.sound.devices.len() as f32 * 44.0 + 38.0 + st.sound.sessions.len().max(1) as f32 * 56.0 + 58.0).min(620.0).min(ctx.h - 24.0)),
+        Quick::Power => (368.0, (20.0 * 2.0 + 42.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 44.0 + 54.0 + 50.0).min(ctx.h - 24.0)),
         Quick::Media => (W, 596.0_f32.min(ctx.h - 24.0)),
         Quick::Edit => (W_EDIT, 560.0_f32.min(ctx.h - 24.0)),
     }
 }
 
 pub fn draw(ui: &mut Ui, q: Quick) {
-    let a = ui.p.area().inset(PAD, PAD);
+    let area = ui.p.area();
+    if !matches!(q, Quick::Main) {
+        let rad: f32 = if matches!(q, Quick::Media) { 28.0 } else { 32.0 };
+        contour_glass_border(ui, area.inset(1.2, 1.2), (rad - 1.2).max(0.0), None);
+    }
+    let a = area.inset(PAD, PAD);
+    let ap = area.inset(20.0, 20.0);
     match q {
-        Quick::Main => main(ui, ui.p.area().inset(18.0, 14.0)),
+        Quick::Main => main(ui, area.inset(18.0, 14.0)),
         Quick::Tray => {
             let mut a = a;
             head(ui, &mut a, tr("Show on the bar"), None);
@@ -129,41 +135,169 @@ pub fn draw(ui: &mut Ui, q: Quick) {
                 ui.out.body = Some((a, n as f32 * 46.0));
             }
         }
-        Quick::Wifi => wifi(ui, a),
-        Quick::Bluetooth => bluetooth(ui, a),
+        Quick::Wifi => wifi(ui, ap),
+        Quick::Bluetooth => bluetooth(ui, ap),
         Quick::Sound => {
-            let mut a = a;
+            let mut a = ap;
             let st = ui.st;
-            head_popup(ui, &mut a, tr("Sound"), Some(Act::RefreshAudio), Some((!st.sound.muted, Act::Mute)));
-            let foot = a.cut_bottom(36.0);
-            ui.button(foot, Some(g::SETTINGS), tr("Sound settings"), Kind::Normal, Act::Url("ms-settings:sound".into()));
-            a.cut_bottom(10.0);
-            ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0));
+            popup_header(ui, &mut a, tr("Sound"), Some((!st.sound.muted, Act::Mute)));
+            let foot = a.cut_bottom(44.0);
+            glass_pill_button(ui, foot, tr("More settings"), Act::Url("ms-settings:sound".into()));
+            a.cut_bottom(12.0);
+            popup_subheader(ui, &mut a, tr("Play through"), Some((tr("Refresh"), Act::RefreshAudio)));
+            ui.out.body = Some((a, st.sound.devices.len() as f32 * 44.0 + 38.0 + st.sound.sessions.len().max(1) as f32 * 56.0));
         }
-        Quick::Power => power(ui, a),
+        Quick::Power => power(ui, ap),
         Quick::Media => full_media(ui, a),
         Quick::Edit => edit_tiles(ui, a),
     }
 }
 
-fn head_popup(ui: &mut Ui, a: &mut Rect, title: &str, refresh: Option<Act>, switch: Option<(bool, Act)>) {
-    let mut h = a.cut_top(36.0);
+/// Clean reference-style header: crisp bold title on left, vibrant blue pill toggle on right.
+fn popup_header(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
+    let mut h = a.cut_top(34.0);
     a.cut_top(10.0);
-    ui.icon_button(h.cut_left(32.0).center(30.0, 30.0), g::CLOSE, tr("Close"), Act::CloseMenu);
-    h.cut_left(6.0);
     if let Some((on, act)) = switch {
-        ui.toggle(h.cut_right(46.0), 0.0, 12.0, on, title, act);
-        h.cut_right(6.0);
+        ios_switch(ui, h.cut_right(54.0), on, title, act);
     }
-    if let Some(ref_act) = refresh {
-        ui.icon_button(h.cut_right(32.0).center(30.0, 30.0), g::RESTART, tr("Refresh"), ref_act);
-        h.cut_right(4.0);
-    }
-    ui.text(title, h, 15.0, 600, ui.c.text);
+    ui.text(title, h, 18.5, 600, ui.c.text);
 }
 
-/// Liquid-glass surface fill used on Control Center capsules, orbs, and cards (specular dome + rim depth).
+/// Clean sub-header row: muted label left (`Other networks`) + clickable text action right (`Refresh`).
+fn popup_subheader(ui: &mut Ui, a: &mut Rect, left_lbl: &str, right: Option<(&str, Act)>) {
+    let c = ui.c;
+    let mut row = a.cut_top(26.0);
+    a.cut_top(4.0);
+    if let Some((rl, act)) = right {
+        let rw = ui.p.measure(rl, 12.5, 600) + 10.0;
+        let rr = row.cut_right(rw);
+        let active_scan = matches!(act, Act::None);
+        ui.right(rl, rr, 12.5, 600, if active_scan { c.accent } else { c.text });
+        if !active_scan {
+            ui.spot(rr, rl, 8.0, act).glow = None;
+        }
+    }
+    ui.text(left_lbl, row, 12.5, 500, c.dim);
+}
+
+/// Vibrant iOS / OxygenOS blue pill toggle switch with white circular thumb.
+fn ios_switch(ui: &mut Ui, r: Rect, on: bool, label: &str, act: Act) {
+    let c = ui.c;
+    let pill = r.center(52.0, 28.0);
+    let bg = if on {
+        IOS_BLUE
+    } else if c.dark {
+        Color::WHITE.alpha(0.22)
+    } else {
+        Color::BLACK.alpha(0.16)
+    };
+    ui.p.fill(pill, 14.0, bg);
+    ui.p.stroke(pill, 14.0, 0.9, Color::WHITE.alpha(if on { 0.30 } else if c.dark { 0.22 } else { 0.40 }));
+    let knob_x = if on { pill.right() - 14.0 } else { pill.x + 14.0 };
+    ui.p.circle(knob_x, pill.cy(), 11.5, Color::WHITE.alpha(0.98));
+    let s = ui.spot(pill, label, 14.0, act);
+    s.role = Role::Toggle(on);
+    s.glow = None;
+}
+
+/// Signature full-pill frosted Liquid Glass button (`More settings`) with its own Contour Glow bevel.
+fn glass_pill_button(ui: &mut Ui, r: Rect, label: &str, act: Act) {
+    let q = r.h / 2.0;
+    glass_fill(ui, r, q);
+    ui.center(label, r, 14.0, 600, ui.c.text);
+    ui.spot(r, label, q, act).glow = None;
+}
+
+/// Whisper-thin horizontal hairline divider between clean borderless pop-up rows.
+fn hairline(ui: &Ui, r: Rect) {
+    let col = if ui.c.dark { Color::WHITE.alpha(0.11) } else { Color::BLACK.alpha(0.08) };
+    ui.p.fill(rect(r.x + 2.0, r.bottom() - 0.75, (r.w - 4.0).max(0.0), 0.75), 0.0, col);
+}
+
+/// iOS 26 directional Liquid Glass border + OxygenOS 16 Contour Glow (edge-lighting for Quick Settings tiles).
+fn contour_glass_border(ui: &mut Ui, r: Rect, q: f32, tint: Option<Color>) {
+    let c = ui.c;
+    let glow_col = tint.unwrap_or(Color::WHITE);
+    let diag = ((r.x, r.y), (r.right(), r.bottom()));
+
+    // 1. OxygenOS 16 Contour Glow: feathered edge-lighting hugging the tile's exact contour.
+    let (oa0, oa_mid, oa1) = if c.dark {
+        if tint.is_some() { (0.30, 0.085, 0.21) } else { (0.20, 0.045, 0.13) }
+    } else if tint.is_some() {
+        (0.32, 0.095, 0.23)
+    } else {
+        (0.24, 0.06, 0.16)
+    };
+    ui.p.stroke_gradient(
+        r.inset(-1.2, -1.2),
+        q + 1.2,
+        2.6,
+        &[
+            (0.0, glow_col.alpha(oa0 * 0.45)),
+            (0.42, glow_col.alpha(oa_mid * 0.36)),
+            (0.76, glow_col.alpha(oa1 * 0.40)),
+            (1.0, glow_col.alpha(oa1 * 0.58)),
+        ],
+        diag.0,
+        diag.1,
+    );
+    ui.p.stroke_gradient(
+        r.inset(-0.4, -0.4),
+        q + 0.4,
+        1.5,
+        &[
+            (0.0, glow_col.alpha(oa0 * 0.85)),
+            (0.48, glow_col.alpha(oa_mid * 0.65)),
+            (1.0, glow_col.alpha(oa1 * 0.82)),
+        ],
+        diag.0,
+        diag.1,
+    );
+
+    // 2. iOS 26 directional Liquid Glass outer bevel: bright top-left specular -> clear mid -> bottom-right caustic.
+    let edge_hi = match tint {
+        Some(t) => t.mix(Color::WHITE, if c.dark { 0.72 } else { 0.58 }),
+        None => Color::WHITE,
+    };
+    let (ra0, ra_mid, ra1) = if c.dark { (0.76, 0.16, 0.44) } else { (0.98, 0.34, 0.68) };
+    ui.p.stroke_gradient(
+        r,
+        q,
+        1.15,
+        &[
+            (0.0, edge_hi.alpha(ra0)),
+            (0.28, edge_hi.alpha(ra_mid * 1.45)),
+            (0.52, edge_hi.alpha(ra_mid * 0.75)),
+            (0.80, edge_hi.alpha(ra1 * 0.72)),
+            (1.0, edge_hi.alpha(ra1)),
+        ],
+        diag.0,
+        diag.1,
+    );
+
+    // 3. Delicate inner glass step rim for cut-lens depth inside every tile.
+    if r.w > 6.0 && r.h > 6.0 {
+        ui.p.stroke_gradient(
+            r.inset(1.1, 1.1),
+            (q - 1.1).max(0.0),
+            0.75,
+            &[
+                (0.0, Color::WHITE.alpha(if c.dark { 0.24 } else { 0.48 })),
+                (0.5, Color::WHITE.alpha(0.0)),
+                (1.0, Color::WHITE.alpha(if c.dark { 0.11 } else { 0.24 })),
+            ],
+            diag.0,
+            diag.1,
+        );
+    }
+}
+
+/// Liquid-glass surface fill used on Control Center capsules, orbs, and cards (specular dome + contour rim).
 fn glass_fill(ui: &mut Ui, r: Rect, q: f32) {
+    glass_fill_tinted(ui, r, q, None);
+}
+
+fn glass_fill_tinted(ui: &mut Ui, r: Rect, q: f32, tint: Option<Color>) {
     let c = ui.c;
     if c.dark {
         ui.p.fill_gradient(
@@ -176,10 +310,6 @@ fn glass_fill(ui: &mut Ui, r: Rect, q: f32) {
             ],
             false,
         );
-        ui.p.stroke(r, q, 1.0, Color::WHITE.alpha(0.17));
-        if r.w > 4.0 && r.h > 4.0 {
-            ui.p.stroke(r.inset(1.0, 1.0), (q - 1.0).max(0.0), 0.75, Color::WHITE.alpha(0.065));
-        }
     } else {
         ui.p.fill_gradient(
             r,
@@ -191,11 +321,8 @@ fn glass_fill(ui: &mut Ui, r: Rect, q: f32) {
             ],
             false,
         );
-        ui.p.stroke(r, q, 1.0, Color::WHITE.alpha(0.58));
-        if r.w > 4.0 && r.h > 4.0 {
-            ui.p.stroke(r.inset(1.0, 1.0), (q - 1.0).max(0.0), 0.75, Color::BLACK.alpha(0.04));
-        }
     }
+    contour_glass_border(ui, r, q, tint);
 }
 
 /// Wide full-pill connectivity capsule: left circular orb toggles ON/OFF directly,
@@ -204,7 +331,7 @@ fn glass_fill(ui: &mut Ui, r: Rect, q: f32) {
 fn wide_pill(ui: &mut Ui, r: Rect, glyph: char, on_glyph: char, title: &str, sub: Option<&str>, on: bool, orb_tint: Option<Color>, open: Act, toggle: Option<Act>) {
     let c = ui.c;
     let q = r.h / 2.0;
-    glass_fill(ui, r, q);
+    glass_fill_tinted(ui, r, q, on.then_some(orb_tint.unwrap_or(IOS_BLUE)));
     let mut a = r.inset(8.0, 0.0);
     let circ = a.cut_left(44.0).center(44.0, 44.0);
     let (orb_fill, orb_ink) = if on {
@@ -270,7 +397,7 @@ fn pill_slider(ui: &mut Ui, r: Rect, value: f32, glyph: char, label: &str, slide
         [(0.0, Color::BLACK.alpha(0.11)), (1.0, Color::BLACK.alpha(0.16))]
     };
     ui.p.fill_gradient(r, q, &track_stops, false);
-    ui.p.stroke(r, q, 1.0, Color::WHITE.alpha(if c.dark { 0.16 } else { 0.45 }));
+    contour_glass_border(ui, r, q, None);
     let fw = (r.h + (r.w - r.h) * v).clamp(r.h, r.w);
     let fill_r = rect(r.x, r.y, fw, r.h);
     ui.p.fill_gradient(
@@ -282,7 +409,7 @@ fn pill_slider(ui: &mut Ui, r: Rect, value: f32, glyph: char, label: &str, slide
         ],
         true,
     );
-    ui.p.stroke(fill_r, q, 0.9, Color::WHITE.alpha(if c.dark { 0.36 } else { 0.65 }));
+    ui.p.stroke(fill_r, q, 0.9, Color::WHITE.alpha(if c.dark { 0.42 } else { 0.70 }));
     ui.p.icon(glyph, rect(r.x, r.y, r.h, r.h), 19.0, INK_DARK);
     let s = ui.spot(r, label, q, Act::Slide(slide));
     s.role = Role::Slider;
@@ -297,7 +424,7 @@ fn mini_media(ui: &mut Ui, r: Rect) {
     if st.track.is_some() {
         let base = if c.dark { Color::WHITE.alpha(0.055) } else { Color::WHITE.alpha(0.30) };
         ui.p.fill_gradient(r, 24.0, &[(0.0, mc.alpha(if c.dark { 0.24 } else { 0.24 })), (1.0, base)], false);
-        ui.p.stroke(r, 24.0, 1.0, c.card_rim());
+        contour_glass_border(ui, r, 24.0, Some(mc));
     } else {
         glass_fill(ui, r, 24.0);
     }
@@ -358,11 +485,11 @@ fn mini_media(ui: &mut Ui, r: Rect) {
 /// Square Connected Devices & Displays tile paired beside the square Now Playing card.
 fn devices_tile(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
-    glass_fill(ui, r, 24.0);
+    let bt_conn = st.net.devices.iter().find(|d| d.connected);
+    glass_fill_tinted(ui, r, 24.0, bt_conn.map(|_| IOS_BLUE));
     let mut a = r.inset(12.0, 11.0);
     let mut top = a.cut_top(30.0);
     let icon_b = top.cut_left(30.0).center(30.0, 30.0);
-    let bt_conn = st.net.devices.iter().find(|d| d.connected);
     ui.p.circle(icon_b.cx(), icon_b.cy(), 15.0, if bt_conn.is_some() { Color::WHITE.alpha(0.95) } else { c.track });
     ui.p.icon(
         if bt_conn.is_some() { g::HEADPHONES } else { g::SCREEN },
@@ -409,18 +536,19 @@ fn devices_tile(ui: &mut Ui, r: Rect) {
 #[allow(clippy::too_many_arguments)]
 fn matrix_orb(ui: &mut Ui, r: Rect, glyph: char, label: &str, on_color: Option<Color>, pop_col: Option<Color>, act: Act, alt: Act) {
     let c = ui.c;
-    let circ = rect(r.cx() - 28.0, r.y + 1.0, 56.0, 56.0);
+    let circ = rect(r.cx() - 28.0, r.y + 2.0, 56.0, 56.0);
     let lit = on_color.is_some();
     if let Some(icon_col) = on_color {
+        let glow_tint = if icon_col == INK_DARK { None } else { Some(icon_col) };
         ui.p.radial_glow(
             circ.cx(),
             circ.cy(),
             34.0,
             34.0,
-            &[(0.0, Color::WHITE.alpha(if c.dark { 0.22 } else { 0.32 })), (1.0, Color::WHITE.alpha(0.0))],
+            &[(0.0, Color::WHITE.alpha(if c.dark { 0.20 } else { 0.30 })), (1.0, Color::WHITE.alpha(0.0))],
         );
         ui.p.circle(circ.cx(), circ.cy(), 28.0, Color::WHITE.alpha(if c.dark { 0.96 } else { 0.99 }));
-        ui.p.stroke(circ, 28.0, 1.0, Color::WHITE.alpha(if c.dark { 0.34 } else { 0.65 }));
+        contour_glass_border(ui, circ, 28.0, glow_tint);
         ui.p.icon(glyph, circ, 21.0, icon_col);
     } else {
         glass_fill(ui, circ, 28.0);
@@ -760,7 +888,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let dnd = st.cfg.alerts.do_not_disturb;
     if dnd {
         ui.p.circle(moon_orb.cx(), moon_orb.cy(), 23.0, Color::WHITE.alpha(0.95));
-        ui.p.stroke(moon_orb, 23.0, 0.75, Color::WHITE.alpha(0.45));
+        contour_glass_border(ui, moon_orb, 23.0, None);
         ui.p.icon(g::MOON, moon_orb, 19.0, INK_DARK);
     } else {
         glass_fill(ui, moon_orb, 23.0);
@@ -779,7 +907,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     pill_slider(ui, v_row, if st.sound.muted { 0.0 } else { st.sound.volume }, vol_icon, tr("Volume"), Slide::Volume);
     if !st.sound.muted {
         ui.p.circle(spk_orb.cx(), spk_orb.cy(), 23.0, Color::WHITE.alpha(0.95));
-        ui.p.stroke(spk_orb, 23.0, 0.75, Color::WHITE.alpha(0.45));
+        contour_glass_border(ui, spk_orb, 23.0, None);
         ui.p.icon(volume_glyph(st), spk_orb, 19.0, INK_DARK);
     } else {
         glass_fill(ui, spk_orb, 23.0);
@@ -894,58 +1022,45 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
 }
 
 fn wifi(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
+    let st = ui.st;
     let on = st.net.wifi.unwrap_or(false);
-    head_popup(ui, &mut a, "Wi-Fi", on.then_some(Act::ScanNet), st.net.wifi.map(|on| (on, Act::Wifi(!on))));
-    let foot = a.cut_bottom(36.0).columns(2, 8.0);
-    ui.button(foot[0], Some(g::RESTART), tr("Refresh"), Kind::Normal, Act::ScanNet);
-    ui.button(foot[1], Some(g::SETTINGS), tr("Wi-Fi settings"), Kind::Normal, Act::Url("ms-settings:network-wifi".into()));
-    a.cut_bottom(10.0);
+    popup_header(ui, &mut a, "Wi-Fi", st.net.wifi.map(|on| (on, Act::Wifi(!on))));
+    let foot = a.cut_bottom(44.0);
+    glass_pill_button(ui, foot, tr("More settings"), Act::Url("ms-settings:network-wifi".into()));
+    a.cut_bottom(12.0);
     if !on {
         ui.empty(a, g::WIFI[0], tr("Wi-Fi is off"), "");
     } else if st.net.blocked {
         ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::PLACE, tr("Windows hides the network list"), tr("Allow location access for desktop apps"));
-        ui.button(rect(a.cx() - 90.0, a.bottom() - 110.0, 180.0, 34.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-location".into()));
+        glass_pill_button(ui, rect(a.cx() - 90.0, a.bottom() - 104.0, 180.0, 36.0), tr("Open settings"), Act::Url("ms-settings:privacy-location".into()));
     } else {
-        if st.net.scanning {
-            let bar = a.cut_top(26.0);
-            let mut r = bar.inset(6.0, 0.0);
-            ui.p.icon(g::RESTART, r.cut_left(18.0), 12.0, c.accent);
-            r.cut_left(6.0);
-            ui.text(tr("Scanning…"), r, 11.5, 500, c.accent);
-            a.cut_top(4.0);
-        }
+        let right = if st.net.scanning { (tr("Scanning…"), Act::None) } else { (tr("Refresh"), Act::ScanNet) };
+        let sub_lbl = if st.net.networks.iter().any(|w| w.connected) { tr("Connected") } else { tr("Other networks") };
+        popup_subheader(ui, &mut a, sub_lbl, Some(right));
         if st.net.networks.is_empty() {
             ui.empty(a, g::WIFI[4], tr("Looking for networks…"), "");
         } else {
             let has_conn = st.net.networks.iter().any(|w| w.connected);
             let has_other = st.net.networks.iter().any(|w| !w.connected);
-            let hdr_h = if has_conn && has_other { 24.0 } else { 0.0 };
+            let hdr_h = if has_conn && has_other { 26.0 } else { 0.0 };
             let ask = st.wifi_ask.is_some() as u8 as f32 * 46.0;
-            ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + hdr_h + ask));
+            ui.out.body = Some((a, st.net.networks.len() as f32 * 46.0 + hdr_h + ask));
         }
     }
 }
 
 fn bluetooth(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
+    let st = ui.st;
     let on = st.net.bluetooth.unwrap_or(false);
-    head_popup(ui, &mut a, "Bluetooth", on.then_some(Act::ScanNet), st.net.bluetooth.map(|on| (on, Act::Bluetooth(!on))));
-    let foot = a.cut_bottom(36.0).columns(2, 8.0);
-    ui.button(foot[0], Some(g::ADD), tr("Add device"), Kind::Normal, Act::Url("ms-settings:bluetooth".into()));
-    ui.button(foot[1], Some(g::SETTINGS), tr("Bluetooth settings"), Kind::Normal, Act::Url("ms-settings:bluetooth".into()));
-    a.cut_bottom(10.0);
+    popup_header(ui, &mut a, "Bluetooth", st.net.bluetooth.map(|on| (on, Act::Bluetooth(!on))));
+    let foot = a.cut_bottom(44.0);
+    glass_pill_button(ui, foot, tr("More settings"), Act::Url("ms-settings:bluetooth".into()));
+    a.cut_bottom(12.0);
     if !on {
         ui.empty(a, g::BLUETOOTH, tr("Bluetooth is off"), "");
     } else {
-        if st.net.scanning {
-            let bar = a.cut_top(26.0);
-            let mut r = bar.inset(6.0, 0.0);
-            ui.p.icon(g::RESTART, r.cut_left(18.0), 12.0, c.accent);
-            r.cut_left(6.0);
-            ui.text(tr("Scanning…"), r, 11.5, 500, c.accent);
-            a.cut_top(4.0);
-        }
+        let right = if st.net.scanning { (tr("Scanning…"), Act::None) } else { (tr("Refresh"), Act::ScanNet) };
+        popup_subheader(ui, &mut a, tr("Paired"), Some(right));
         if st.net.devices.is_empty() {
             ui.empty(a, g::BLUETOOTH, tr("No paired devices"), "");
         } else {
@@ -956,11 +1071,11 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
 
 fn power(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    head(ui, &mut a, tr("Power"), None);
+    popup_header(ui, &mut a, tr("Power"), None);
     if let Some(b) = &st.battery {
         let mut r = a.cut_top(64.0);
         a.cut_top(12.0);
-        ui.card(r);
+        glass_fill(ui, r, 20.0);
         r = r.inset(16.0, 0.0);
         let ring = r.cut_left(44.0);
         let col = if b.percent <= 15 && !b.plugged { c.bad } else { c.good };
@@ -977,32 +1092,37 @@ fn power(ui: &mut Ui, mut a: Rect) {
         ui.text(&sub, rect(r.x, r.cy() + 2.0, r.w, 18.0), 12.5, 400, c.dim);
     }
     if let Some(m) = st.mode {
-        ui.text(tr("Mode"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+        ui.text(tr("Mode"), a.cut_top(26.0).inset(4.0, 0.0), 12.5, 500, c.dim);
         let items: Vec<_> = [Mode::Efficiency, Mode::Balanced, Mode::Performance].into_iter().map(|x| (mode_name(x).to_string(), x == m, Act::Mode(x))).collect();
         ui.segments(a.cut_top(40.0), &items);
         a.cut_top(12.0);
     }
-    ui.text(tr("Plan"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-    for p in &st.plans {
-        let r = a.cut_top(42.0).inset(0.0, 2.0);
-        choice(ui, r, &p.name, p.active, Act::Plan(p.id));
+    ui.text(tr("Plan"), a.cut_top(26.0).inset(4.0, 0.0), 12.5, 500, c.dim);
+    let plan_count = st.plans.len();
+    for (idx, p) in st.plans.iter().enumerate() {
+        let r = a.cut_top(44.0);
+        choice_row(ui, r, &p.name, p.active, Act::Plan(p.id), idx + 1 < plan_count);
     }
-    a.cut_top(8.0);
-    ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+    a.cut_top(10.0);
+    glass_pill_button(ui, a.cut_top(42.0), tr("More settings"), Act::Url("ms-settings:powersleep".into()));
     a.cut_top(8.0);
     let tb_lbl = if st.cfg.general.replace_taskbar { tr("Default taskbar") } else { tr("Replace the taskbar") };
-    ui.button(a.cut_top(36.0), Some(g::SCREEN), tb_lbl, Kind::Normal, Act::Set(Rc::new(|c| c.general.replace_taskbar ^= true)));
+    glass_pill_button(ui, a.cut_top(40.0), tb_lbl, Act::Set(Rc::new(|c| c.general.replace_taskbar ^= true)));
 }
 
-fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
+fn choice_row(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act, divider: bool) {
     let c = ui.c;
-    ui.p.fill(r, 12.0, if on { c.accent.alpha(0.22) } else { c.card });
-    let mut a = r.inset(14.0, 0.0);
+    let mut a = r.inset(4.0, 0.0);
     if on {
-        ui.p.icon(g::CHECK, a.cut_right(20.0), 13.0, c.accent);
+        ui.p.icon(g::CHECK, a.cut_right(22.0), 13.5, c.accent);
     }
-    ui.text(label, a, 13.0, if on { 600 } else { 400 }, c.text);
-    ui.spot(r, label, 12.0, act).role = Role::Radio(on);
+    ui.text(label, a, 13.8, if on { 600 } else { 400 }, if on { c.text } else { c.text.alpha(0.88) });
+    let s = ui.spot(r, label, 12.0, act);
+    s.role = Role::Radio(on);
+    s.glow = None;
+    if divider {
+        hairline(ui, r);
+    }
 }
 
 pub fn body(ui: &mut Ui, q: Quick) {
@@ -1066,69 +1186,78 @@ pub fn body(ui: &mut Ui, q: Quick) {
             }
         }
         Quick::Wifi => {
-            let draw_net = |ui: &mut Ui, a: &mut Rect, w: &smooth_platform::net::Wifi| {
-                let r = a.cut_top(48.0).inset(0.0, 2.0);
+            let draw_net = |ui: &mut Ui, a: &mut Rect, w: &smooth_platform::net::Wifi, divider: bool| {
+                let row = a.cut_top(46.0);
                 let ask = w.secure && !w.known;
-                ui.p.fill(r, 12.0, if w.connected { c.accent.alpha(0.18) } else { c.card });
-                ui.spot(r, &w.ssid, 12.0, if w.connected { Act::Disconnect } else { Act::Connect(w.ssid.clone(), ask) }).role = Role::Radio(w.connected);
-                let mut r = r.inset(12.0, 0.0);
-                if w.connected {
-                    ui.p.icon(g::CHECK, r.cut_left(18.0), 12.5, c.accent);
-                    r.cut_left(4.0);
-                }
-                ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], r.cut_left(20.0), 16.0, if w.connected { c.accent } else { c.text });
-                r.cut_left(12.0);
+                let s = ui.spot(row, &w.ssid, 12.0, if w.connected { Act::Disconnect } else { Act::Connect(w.ssid.clone(), ask) });
+                s.role = Role::Radio(w.connected);
+                s.glow = None;
+                let mut r = row.inset(4.0, 0.0);
+                // Crisp Wi-Fi icon with tiny lock badge bottom-right (matches reference image).
+                let icon_box = r.cut_left(28.0);
+                let sig_col = if w.connected || w.signal >= 65 { c.text } else { c.text.alpha(0.68) };
+                ui.p.icon(g::WIFI[(w.signal as usize / 25).clamp(1, 4)], icon_box, 19.0, sig_col);
                 if w.secure {
-                    ui.p.icon(g::LOCK, r.cut_right(18.0), 11.0, c.faint);
+                    ui.p.icon(g::LOCK, rect(icon_box.right() - 10.0, icon_box.cy() + 2.0, 10.0, 10.0), 8.5, sig_col);
                 }
+                r.cut_left(12.0);
                 if w.connected {
-                    ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                    ui.text(tr("Connected"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+                    ui.p.icon(g::CHECK, r.cut_right(20.0), 13.5, c.accent);
+                    ui.text(&w.ssid, r, 14.0, 600, c.text);
                 } else if st.net.failed.as_deref() == Some(&w.ssid) {
-                    ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 400, c.text);
-                    ui.text(tr("Could not connect"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.warn);
+                    ui.text(&w.ssid, rect(r.x, r.y + 4.0, r.w, 20.0), 14.0, 500, c.text);
+                    ui.text(tr("Could not connect"), rect(r.x, r.y + 22.0, r.w, 16.0), 11.2, 400, c.warn);
                 } else {
-                    ui.text(&w.ssid, r, 13.0, 400, c.text);
+                    ui.text(&w.ssid, r, 14.0, 500, c.text.alpha(0.92));
+                }
+                if divider {
+                    hairline(ui, row);
                 }
                 if st.wifi_ask.as_deref() == Some(&w.ssid) {
                     let mut f = a.cut_top(46.0).inset(0.0, 4.0);
-                    ui.button(f.cut_right(90.0), None, tr("Connect"), Kind::Primary, Act::Submit(Field::WifiPassword));
+                    glass_pill_button(ui, f.cut_right(92.0), tr("Connect"), Act::Submit(Field::WifiPassword));
                     f.cut_right(8.0);
                     ui.field(f, Field::WifiPassword, tr("Password"), Some(g::KEY), 13.0);
                 }
             };
-            let has_conn = st.net.networks.iter().any(|w| w.connected);
-            for w in st.net.networks.iter().filter(|w| w.connected) {
-                draw_net(ui, &mut a, w);
-            }
+            let conns: Vec<_> = st.net.networks.iter().filter(|w| w.connected).collect();
             let others: Vec<_> = st.net.networks.iter().filter(|w| !w.connected).collect();
-            if has_conn && !others.is_empty() {
-                ui.text(tr("Available networks"), a.cut_top(24.0).inset(6.0, 0.0), 11.5, 600, c.dim);
+            let has_conn = !conns.is_empty();
+            for (idx, w) in conns.iter().enumerate() {
+                draw_net(ui, &mut a, w, idx + 1 < conns.len());
             }
-            for w in others {
-                draw_net(ui, &mut a, w);
+            if has_conn && !others.is_empty() {
+                ui.text(tr("Other networks"), a.cut_top(26.0).inset(4.0, 0.0), 12.0, 500, c.dim);
+            }
+            for (idx, w) in others.iter().enumerate() {
+                draw_net(ui, &mut a, w, idx + 1 < others.len());
             }
         }
         Quick::Bluetooth => {
-            for d in &st.net.devices {
-                let mut r = a.cut_top(48.0).inset(12.0, 2.0);
-                ui.p.icon(g::BLUETOOTH, r.cut_left(20.0), 15.0, if d.connected { c.accent } else { c.dim });
+            let n = st.net.devices.len();
+            for (idx, d) in st.net.devices.iter().enumerate() {
+                let row = a.cut_top(48.0);
+                let mut r = row.inset(4.0, 0.0);
+                ui.p.icon(g::BLUETOOTH, r.cut_left(24.0), 17.5, if d.connected { c.accent } else { c.text.alpha(0.75) });
                 r.cut_left(12.0);
                 if let Some(b) = d.battery {
                     ui.right(&format!("{b}%"), r.cut_right(44.0), 12.5, 600, c.dim);
                 }
-                ui.text(&d.name, rect(r.x, r.y + 4.0, r.w, 20.0), 13.0, 600, c.text);
-                ui.text(if d.connected { tr("Connected") } else { tr("Paired") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+                ui.text(&d.name, rect(r.x, r.y + 4.0, r.w, 20.0), 14.0, if d.connected { 600 } else { 500 }, c.text);
+                ui.text(if d.connected { tr("Connected") } else { tr("Paired") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.2, 400, c.dim);
+                if idx + 1 < n {
+                    hairline(ui, row);
+                }
             }
         }
         Quick::Sound => {
-            ui.text(tr("Play through"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-            for d in &st.sound.devices {
-                let r = a.cut_top(44.0).inset(0.0, 2.0);
-                choice(ui, r, &d.name, d.id == st.sound.device, Act::Output(d.id.clone()));
+            let n = st.sound.devices.len();
+            for (idx, d) in st.sound.devices.iter().enumerate() {
+                let r = a.cut_top(44.0);
+                choice_row(ui, r, &d.name, d.id == st.sound.device, Act::Output(d.id.clone()), idx + 1 < n);
             }
             a.cut_top(12.0);
-            ui.text(tr("Apps"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+            ui.text(tr("Apps"), a.cut_top(26.0).inset(4.0, 0.0), 12.5, 500, c.dim);
             a.cut_top(4.0);
             sessions(ui, a);
         }

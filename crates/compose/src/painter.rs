@@ -245,6 +245,20 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
         }
     }
+    /// Directional linear-gradient rounded border (for liquid glass bevels and contour edge glow).
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_gradient(&self, a: Rect, radius: f32, width: f32, stops: &[(f32, Color)], start: (f32, f32), end: (f32, f32)) {
+        if width <= 0.0 || a.w <= 0.0 || a.h <= 0.0 || !self.sees(a.inset(-width, -width)) {
+            return;
+        }
+        let inner = a.inset(width / 2.0, width / 2.0);
+        let q = (radius - width / 2.0).max(0.0).min(inner.w / 2.0).min(inner.h / 2.0);
+        if let Some(b) = self.gradient(stops, start, end) {
+            unsafe {
+                self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(inner), radiusX: q, radiusY: q }, &b, width, None);
+            }
+        }
+    }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
