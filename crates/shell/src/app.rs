@@ -574,7 +574,8 @@ impl App {
                 }
             }
             Tick::Reveal => {
-                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
+                // Always allow revealing the bar by touching the screen edge unless a fullscreen game owns it.
+                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.game && self.at_edge(s)) {
                     self.revealed = Some(s.m.id);
                     self.look_around();
                 }
@@ -1306,6 +1307,9 @@ impl App {
     /// Step aside on screens where something covers everything; let go of the keys during games.
     pub fn look_around(&mut self) {
         let front = wins::foreground();
+        let on_desktop = wins::is_desktop(front);
+        let front_mon = wins::monitor_of(front);
+        let front_full = if on_desktop { None } else { wins::fullscreen(front) };
         let mut covered: Vec<isize> = vec![];
         self.reached.clear();
         for s in &self.screens {
@@ -1313,16 +1317,24 @@ impl App {
             if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
             }
-            // What is in front on that screen decides, not only what has the keyboard.
-            let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
-            if [Some(front), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id)) {
+            // When the user is on the desktop (Win+D / home screen), never hide the bar behind a stale window.
+            // On the active monitor, trust the actual foreground window rather than an obscured one behind it.
+            let is_full = if on_desktop && (front_mon == s.m.id || front_mon == 0) {
+                false
+            } else if front_mon == s.m.id {
+                front_full == Some(s.m.id)
+            } else {
+                let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
+                top.is_some_and(|h| wins::fullscreen(h) == Some(s.m.id))
+            };
+            if is_full {
                 covered.push(s.m.id);
             }
         }
-        let game = self.st.cfg.games.step_aside && !covered.is_empty() && {
+        let game = self.st.cfg.games.step_aside && !covered.is_empty() && !on_desktop && {
             let exe = self.st.wins.iter().find(|w| w.hwnd == front).map(|w| w.exe.to_lowercase()).unwrap_or_default();
             let known = exe.contains("\\steamapps\\common\\") || self.st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())) || wins::listed_game(&exe);
-            wins::fullscreen(front).is_some() && known || wins::game_running()
+            front_full.is_some() && known || wins::game_running()
         };
         if game != self.game {
             self.game = game;
@@ -1338,8 +1350,8 @@ impl App {
             self.dirty |= topic::CLOCK;
         }
         if let Some(m) = self.revealed {
-            // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
-            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
+            // Shown by the pointer at the edge; hidden again once the pointer moves away.
+            let near = !game && self.screens.iter().any(|s| s.m.id == m && self.near(s));
             let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None);
             if !near && !busy {
                 self.revealed = None;
